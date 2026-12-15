@@ -26,12 +26,11 @@ You are an expert full-stack developer. Build an end-to-end, fully functional, p
    - Example Input: "Create a new feature in the app @work tomorrow !1 #UNAH"
    - Expected Output: A task with title "Create a new feature in the app", dated for the exact next calendar day, assigned Context/Place: "work", Priority: "1", and mapped to Project: "UNAH".
 
-### Notification Engine (Vercel Cron + Web Push)
-- Serverless Wakeups: Create a root-level `vercel.json` configuring a Vercel Cron Job to call `/api/check-reminders` exactly every minute (`* * * * *`).
-- The Client Setup: The frontend must request browser notification permissions. If granted, the service worker must subscribe via the browser's `PushManager` using VAPID keys, passing the subscription payload to be saved inside the local IndexedDB.
-- The Serverless Handler: Build the serverless endpoint (`/api/check-reminders.ts`) using the standard Node.js/TypeScript `web-push` library. 
-- Process Flow: When called by Vercel Cron, the function fetches the active push subscription and upcoming tasks, checks for exact timestamp matches against the current system time, sends a secure, encrypted Web Push payload to the browser vendor endpoint, and marks the task as reminded.
-- Background Delivery: The application's service worker must contain an active listener for the 'push' event. When fired, it must read the payload and safely call `self.registration.showNotification()` to alert the user even if the browser tab and app are completely closed.
+### Notification Engine (ntfy)
+- Delivery is handled by [ntfy](https://ntfy.sh) — there are no Vercel functions, cron jobs, or Web Push subscriptions.
+- The browser computes a rolling two-day window of scheduled reminders and publishes them to the user's ntfy topic with deterministic sequence IDs, so edits and completions cancel or replace pending messages.
+- Exact-time reminders and daily date-only reminders (1–5 per day) are scheduled using the configured IANA timezone.
+- No task data is mirrored to Vercel; reminder configuration lives in local settings and syncs with the rest of the encrypted app state.
 
 ### Implementation Constraints
 - STRICTLY FORBIDDEN: Do not create a separate shared function utility library. All code must reside systematically within its structural domain.

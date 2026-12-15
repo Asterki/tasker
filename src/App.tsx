@@ -5,12 +5,16 @@
  * side panel vs. mobile tab bar + bottom sheets) and the in-app user manual.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { FiCalendar, FiList, FiMap, FiPlus, FiSettings, FiX } from 'react-icons/fi';
 import type { IconType } from 'react-icons';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { BottomSheet } from './components/BottomSheet';
+import { ConfirmDialog } from './components/ConfirmDialog';
+import { Dialog } from './components/Dialog';
+import { PromptDialog } from './components/PromptDialog';
+import { useFocusTrap, useModalEscape } from './components/modal';
 import { QuickAdd } from './components/QuickAdd';
 import { TaskDetail } from './components/TaskDetail';
 import { CelebrationProvider } from './components/Celebration';
@@ -42,6 +46,120 @@ const TAB_ICONS: Record<ViewKey, IconType> = {
 
 const LANDING: NavSelection = INITIAL_SELECTION;
 
+type AppDialog =
+  | { kind: 'category-menu'; category: Category }
+  | { kind: 'category-create' }
+  | { kind: 'category-rename'; category: Category }
+  | { kind: 'category-delete'; category: Category }
+  | { kind: 'project-menu'; project: Project }
+  | { kind: 'project-create'; categoryId: string | null }
+  | { kind: 'project-rename'; project: Project }
+  | { kind: 'project-move'; project: Project }
+  | { kind: 'project-delete'; project: Project }
+  | { kind: 'notice'; message: string };
+
+function MoveProjectDialog({
+  project,
+  categories,
+  onSubmit,
+  onCancel,
+}: {
+  project: Project;
+  categories: Category[];
+  onSubmit: (categoryId: string | null) => void;
+  onCancel: () => void;
+}) {
+  const [categoryId, setCategoryId] = useState(project.categoryId ?? '');
+  const selectRef = useRef<HTMLSelectElement>(null);
+
+  if (categories.length === 0) {
+    return (
+      <Dialog
+        title="Move project"
+        onClose={onCancel}
+        className="modal--confirm"
+        footer={
+          <button type="button" className="button" onClick={onCancel}>
+            Close
+          </button>
+        }
+      >
+        <p>Create a category first.</p>
+      </Dialog>
+    );
+  }
+
+  return (
+    <Dialog
+      title="Move project"
+      onClose={onCancel}
+      className="modal--confirm"
+      initialFocusRef={selectRef}
+      footer={
+        <>
+          <button type="button" className="button" onClick={onCancel}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="button button--primary"
+            onClick={() => onSubmit(categoryId || null)}
+          >
+            Move project
+          </button>
+        </>
+      }
+    >
+      <label className="field">
+        <span className="field__label">Category for “{project.name}”</span>
+        <select
+          ref={selectRef}
+          className="input"
+          value={categoryId}
+          onChange={(event) => setCategoryId(event.target.value)}
+        >
+          <option value="">Uncategorised</option>
+          {categories.map((category) => (
+            <option key={category.id} value={category.id}>
+              {category.name}
+            </option>
+          ))}
+        </select>
+      </label>
+    </Dialog>
+  );
+}
+
+function ManualModal({ onClose }: { onClose: () => void }) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalEscape(true, onClose);
+  useFocusTrap(true, dialogRef);
+
+  return (
+    <div className="modal-backdrop" onClick={onClose} role="presentation">
+      <div
+        ref={dialogRef}
+        className="modal"
+        tabIndex={-1}
+        onClick={(event) => event.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
+        aria-label="User manual"
+      >
+        <header className="modal__header">
+          <span className="modal__title">User manual</span>
+          <button type="button" className="icon-button" onClick={onClose} aria-label="Close manual">
+            <FiX aria-hidden="true" />
+          </button>
+        </header>
+        <div className="modal__body">
+          <UserManual />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function App() {
   const {
     ready,
@@ -63,6 +181,7 @@ export function App() {
   const [manualOpen, setManualOpen] = useState(false);
   const [focusTarget, setFocusTarget] = useState<FocusTarget>(null);
   const [mobileCreateOpen, setMobileCreateOpen] = useState(false);
+  const [dialog, setDialog] = useState<AppDialog | null>(null);
 
   const openTask = useMemo(
     () => (openTaskId ? tasks.find((task) => task.id === openTaskId) ?? null : null),
@@ -112,6 +231,10 @@ export function App() {
 
   const onOpenTask = useCallback((task: Task) => setOpenTaskId(task.id), []);
 
+  // Desktop detail panel participates in the Escape stack so it closes only
+  // when it is the top-most surface.
+  useModalEscape(!isMobile && openTaskId !== null, () => setOpenTaskId(null));
+
   // ── Keyboard shortcuts ────────────────────────────────────────────────────
   useEffect(() => {
     function isTyping(target: EventTarget | null): boolean {
@@ -122,6 +245,26 @@ export function App() {
     }
 
     function onKeyDown(event: KeyboardEvent) {
+      const modalOpen =
+        manualOpen ||
+        mobileCreateOpen ||
+        document.querySelector('[role="dialog"][aria-modal="true"]');
+
+      if (modalOpen) {
+        if (
+          manualOpen &&
+          event.key === '?' &&
+          !event.metaKey &&
+          !event.ctrlKey &&
+          !event.altKey &&
+          !isTyping(event.target)
+        ) {
+          event.preventDefault();
+          setManualOpen(false);
+        }
+        return;
+      }
+
       if (event.metaKey || event.ctrlKey) {
         if (event.key.toLowerCase() === 'k') {
           event.preventDefault();
@@ -130,15 +273,7 @@ export function App() {
         return;
       }
 
-      if (event.key === 'Escape') {
-        setManualOpen(false);
-        setOpenTaskId(null);
-        setMobileCreateOpen(false);
-        return;
-      }
-
-      if (isTyping(event.target)) return;
-      if (event.altKey) return;
+      if (isTyping(event.target) || event.altKey) return;
 
       switch (event.key) {
         case 'n':
@@ -165,7 +300,8 @@ export function App() {
           setSelection({ ...LANDING, scope: 'today' });
           break;
         case '?':
-          setManualOpen((open) => !open);
+          event.preventDefault();
+          setManualOpen(true);
           break;
         default:
           break;
@@ -174,83 +310,9 @@ export function App() {
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [requestFocus]);
+  }, [requestFocus, manualOpen, mobileCreateOpen]);
 
-  /* ── Category + project management (prompt driven, dependency free) ─────── */
-
-  function handleCreateCategory() {
-    const name = window.prompt('Category name — e.g. Work, Personal');
-    if (!name?.trim()) return;
-    const category = createCategory(name.trim());
-    setSelection({ ...LANDING, scope: 'category', categoryId: category.id });
-  }
-
-  function handleCategoryMenu(category: Category) {
-    const choice = window.prompt(
-      `“${category.name}”\n\n1 — Rename\n2 — Change colour\n3 — Delete category\n\nEnter a number:`,
-      '1',
-    );
-    if (choice === '1') {
-      const name = window.prompt('New category name', category.name);
-      if (name?.trim()) updateCategory(category.id, { name: name.trim() });
-    } else if (choice === '2') {
-      const index = CATEGORY_COLORS.indexOf(category.color);
-      updateCategory(category.id, { color: CATEGORY_COLORS[(index + 1) % CATEGORY_COLORS.length] });
-    } else if (choice === '3') {
-      if (window.confirm(`Delete “${category.name}”? Its projects move to Uncategorised.`)) {
-        deleteCategory(category.id);
-        setSelection(LANDING);
-      }
-    }
-  }
-
-  function handleCreateProject(categoryId: string | null) {
-    const name = window.prompt(
-      categoryId
-        ? `Project name in “${categories.find((c) => c.id === categoryId)?.name ?? 'category'}”`
-        : 'Project name',
-    );
-    if (!name?.trim()) return;
-    const project = createProject(name.trim(), { categoryId });
-    setSelection({ ...LANDING, scope: 'project', projectId: project.id });
-  }
-
-  function handleProjectMenu(project: Project) {
-    const current = categories.find((c) => c.id === project.categoryId)?.name ?? 'Uncategorised';
-    const choice = window.prompt(
-      `“${project.name}”  (in ${current})\n\n1 — Rename\n2 — Change colour\n3 — Move to category\n4 — Delete project\n\nEnter a number:`,
-      '1',
-    );
-
-    if (choice === '1') {
-      const name = window.prompt('New project name', project.name);
-      if (name?.trim()) updateProject(project.id, { name: name.trim() });
-      return;
-    }
-    if (choice === '2') {
-      const index = PROJECT_COLORS.indexOf(project.color);
-      updateProject(project.id, { color: PROJECT_COLORS[(index + 1) % PROJECT_COLORS.length] });
-      return;
-    }
-    if (choice === '3') {
-      if (categories.length === 0) {
-        window.alert('Create a category first.');
-        return;
-      }
-      const options = categories.map((category, index) => `${index + 1} — ${category.name}`).join('\n');
-      const picked = window.prompt(`${options}\n0 — Uncategorised\n\nMove to which category?`, '1');
-      const index = Number(picked);
-      if (Number.isNaN(index)) return;
-      updateProject(project.id, { categoryId: index === 0 ? null : categories[index - 1]?.id ?? null });
-      return;
-    }
-    if (choice === '4') {
-      if (window.confirm(`Delete “${project.name}”? Its tasks move to the Inbox.`)) {
-        deleteProject(project.id);
-        setSelection(LANDING);
-      }
-    }
-  }
+  /* ── Category + project management dialogs ──────────────────────────────── */
 
   const viewTitle = useMemo(() => {
     switch (selection.scope) {
@@ -293,6 +355,9 @@ export function App() {
   return (
     <CelebrationProvider>
       <div className={`app${isMobile ? ' app--mobile' : ' app--desktop'}`}>
+        <a className="skip-link" href="#main">
+          Skip to content
+        </a>
         <TopBar
           onFocusSearch={() => requestFocus('search')}
           onFocusQuickAdd={() => requestFocus('quickadd')}
@@ -303,15 +368,15 @@ export function App() {
             <Sidebar
               selection={selection}
               onSelect={navigate}
-              onCreateCategory={handleCreateCategory}
-              onCreateProject={handleCreateProject}
-              onCategoryMenu={handleCategoryMenu}
-              onProjectMenu={handleProjectMenu}
+              onCreateCategory={() => setDialog({ kind: 'category-create' })}
+              onCreateProject={(categoryId) => setDialog({ kind: 'project-create', categoryId })}
+              onCategoryMenu={(category) => setDialog({ kind: 'category-menu', category })}
+              onProjectMenu={(project) => setDialog({ kind: 'project-menu', project })}
               onOpenManual={() => setManualOpen(true)}
             />
           )}
 
-          <main className="workspace">
+          <main className="workspace" id="main" tabIndex={-1}>
             {selection.view === 'tasks' && (
               <TasksView
                 title={viewTitle}
@@ -357,6 +422,7 @@ export function App() {
                     key={key}
                     type="button"
                     className={`tabbar__item${selection.view === key ? ' tabbar__item--active' : ''}`}
+                    aria-current={selection.view === key ? 'page' : undefined}
                     onClick={() => setSelection((prev) => ({ ...prev, view: key }))}
                   >
                     <span className="tabbar__icon" aria-hidden="true">
@@ -397,27 +463,229 @@ export function App() {
             <UserManual />
           </BottomSheet>
         ) : (
-          manualOpen && (
-            <div className="modal-backdrop" onClick={() => setManualOpen(false)} role="presentation">
-              <div
-                className="modal"
-                onClick={(event) => event.stopPropagation()}
-                role="dialog"
-                aria-modal="true"
-                aria-label="User manual"
+          manualOpen && <ManualModal onClose={() => setManualOpen(false)} />
+        )}
+
+        {dialog?.kind === 'category-menu' && (
+          <Dialog
+            title={dialog.category.name}
+            onClose={() => setDialog(null)}
+            className="modal--confirm"
+            footer={
+              <button type="button" className="button" onClick={() => setDialog(null)}>
+                Close
+              </button>
+            }
+          >
+            <div className="dialog-menu">
+              <button
+                type="button"
+                className="button"
+                onClick={() => setDialog({ kind: 'category-rename', category: dialog.category })}
               >
-                <header className="modal__header">
-                  <span className="modal__title">User manual</span>
-                  <button type="button" className="icon-button" onClick={() => setManualOpen(false)} aria-label="Close manual">
-                    <FiX aria-hidden="true" />
-                  </button>
-                </header>
-                <div className="modal__body">
-                  <UserManual />
-                </div>
-              </div>
+                Rename category
+              </button>
+              <button
+                type="button"
+                className="button"
+                onClick={() => {
+                  const { category } = dialog;
+                  const index = CATEGORY_COLORS.indexOf(category.color);
+                  updateCategory(category.id, {
+                    color: CATEGORY_COLORS[(index + 1) % CATEGORY_COLORS.length],
+                  });
+                  setDialog(null);
+                }}
+              >
+                Change colour
+              </button>
+              <button
+                type="button"
+                className="button button--danger"
+                onClick={() => setDialog({ kind: 'category-delete', category: dialog.category })}
+              >
+                Delete category
+              </button>
             </div>
-          )
+          </Dialog>
+        )}
+
+        {dialog?.kind === 'category-create' && (
+          <PromptDialog
+            title="New category"
+            label="Category name"
+            placeholder="Work, Personal"
+            confirmLabel="Create category"
+            onSubmit={(name) => {
+              const category = createCategory(name);
+              setSelection({ ...LANDING, scope: 'category', categoryId: category.id });
+              setDialog(null);
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        )}
+
+        {dialog?.kind === 'category-rename' && (
+          <PromptDialog
+            title="Rename category"
+            label="Category name"
+            initialValue={dialog.category.name}
+            confirmLabel="Save name"
+            onSubmit={(name) => {
+              updateCategory(dialog.category.id, { name });
+              setDialog(null);
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        )}
+
+        {dialog?.kind === 'category-delete' && (
+          <ConfirmDialog
+            title="Delete category?"
+            message={`Delete “${dialog.category.name}”? Its projects move to Uncategorised.`}
+            confirmLabel="Delete category"
+            danger
+            onConfirm={() => {
+              deleteCategory(dialog.category.id);
+              setSelection(LANDING);
+              setDialog(null);
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        )}
+
+        {dialog?.kind === 'project-menu' && (
+          <Dialog
+            title={dialog.project.name}
+            onClose={() => setDialog(null)}
+            className="modal--confirm"
+            footer={
+              <button type="button" className="button" onClick={() => setDialog(null)}>
+                Close
+              </button>
+            }
+          >
+            <p className="card__hint">
+              In {categories.find((category) => category.id === dialog.project.categoryId)?.name ?? 'Uncategorised'}
+            </p>
+            <div className="dialog-menu">
+              <button
+                type="button"
+                className="button"
+                onClick={() => setDialog({ kind: 'project-rename', project: dialog.project })}
+              >
+                Rename project
+              </button>
+              <button
+                type="button"
+                className="button"
+                onClick={() => {
+                  const { project } = dialog;
+                  const index = PROJECT_COLORS.indexOf(project.color);
+                  updateProject(project.id, {
+                    color: PROJECT_COLORS[(index + 1) % PROJECT_COLORS.length],
+                  });
+                  setDialog(null);
+                }}
+              >
+                Change colour
+              </button>
+              <button
+                type="button"
+                className="button"
+                onClick={() => {
+                  if (categories.length === 0) {
+                    setDialog({ kind: 'notice', message: 'Create a category first.' });
+                  } else {
+                    setDialog({ kind: 'project-move', project: dialog.project });
+                  }
+                }}
+              >
+                Move to category
+              </button>
+              <button
+                type="button"
+                className="button button--danger"
+                onClick={() => setDialog({ kind: 'project-delete', project: dialog.project })}
+              >
+                Delete project
+              </button>
+            </div>
+          </Dialog>
+        )}
+
+        {dialog?.kind === 'project-create' && (
+          <PromptDialog
+            title="New project"
+            label={
+              dialog.categoryId
+                ? `Project name in “${categories.find((c) => c.id === dialog.categoryId)?.name ?? 'category'}”`
+                : 'Project name'
+            }
+            confirmLabel="Create project"
+            onSubmit={(name) => {
+              const project = createProject(name, { categoryId: dialog.categoryId });
+              setSelection({ ...LANDING, scope: 'project', projectId: project.id });
+              setDialog(null);
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        )}
+
+        {dialog?.kind === 'project-rename' && (
+          <PromptDialog
+            title="Rename project"
+            label="Project name"
+            initialValue={dialog.project.name}
+            confirmLabel="Save name"
+            onSubmit={(name) => {
+              updateProject(dialog.project.id, { name });
+              setDialog(null);
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        )}
+
+        {dialog?.kind === 'project-move' && (
+          <MoveProjectDialog
+            project={dialog.project}
+            categories={categories}
+            onSubmit={(categoryId) => {
+              updateProject(dialog.project.id, { categoryId });
+              setDialog(null);
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        )}
+
+        {dialog?.kind === 'project-delete' && (
+          <ConfirmDialog
+            title="Delete project?"
+            message={`Delete “${dialog.project.name}”? Its tasks move to the Inbox.`}
+            confirmLabel="Delete project"
+            danger
+            onConfirm={() => {
+              deleteProject(dialog.project.id);
+              setSelection(LANDING);
+              setDialog(null);
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        )}
+
+        {dialog?.kind === 'notice' && (
+          <Dialog
+            title="Notice"
+            onClose={() => setDialog(null)}
+            className="modal--confirm"
+            footer={
+              <button type="button" className="button button--primary" onClick={() => setDialog(null)}>
+                Close
+              </button>
+            }
+          >
+            <p>{dialog.message}</p>
+          </Dialog>
         )}
       </div>
     </CelebrationProvider>

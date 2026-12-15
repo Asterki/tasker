@@ -10,7 +10,7 @@ at all. If you want more than one device, an optional self-hosted relay syncs
 encrypted changes in the background.
 
 > 📖 The full user manual lives in [`USER_MANUAL.md`](./USER_MANUAL.md) and is
-> also rendered inside the app under **Settings → Open user manual** (or `?`).
+> also rendered inside the app under **Settings → Open manual** (or `?`).
 
 ---
 
@@ -56,6 +56,7 @@ pnpm dev           # http://localhost:5173
 | `pnpm build` | Typecheck, then produce `dist/` |
 | `pnpm preview` | Serve the production build |
 | `pnpm typecheck` | TypeScript only |
+| `pnpm smoke` | Assertion smoke checks for domain and sync helpers |
 
 ---
 
@@ -212,12 +213,15 @@ IndexedDB, included in encrypted sync, and present in JSON backups.
 
 ```
 tasker/
+├── .github/
+│   └── workflows/ci.yml       CI: typecheck, smoke, build and server checks
 ├── public/
 │   ├── sw.js                  custom service worker (offline caching)
 │   ├── manifest.webmanifest   PWA manifest
 │   └── icons/                 generated app icons
 ├── scripts/
-│   └── generate-icons.py      dependency-free icon generator
+│   ├── generate-icons.py      dependency-free icon generator
+│   └── smoke.ts               assertion smoke checks (pnpm smoke)
 ├── server/                    optional sync relay (Express + SQLite)
 │   ├── src/db.ts              schema, change log, snapshot queries
 │   ├── src/index.ts           HTTP API, auth, CORS, rate limiting
@@ -225,7 +229,7 @@ tasker/
 │   └── Dockerfile
 ├── src/
 │   ├── components/            UI building blocks (rail, sheets, rows, tree, editor…)
-│   ├── db/database.ts         IndexedDB persistence layer (v4 schema, outbox)
+│   ├── db/database.ts         IndexedDB persistence layer (v5 schema, outbox)
 │   ├── docs/UserManual.tsx    in-app Markdown manual renderer
 │   ├── domain/                types, date maths, recurrence, NL parser,
 │   │                          suggestions, progress/XP maths

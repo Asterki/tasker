@@ -7,6 +7,7 @@
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { FiX } from 'react-icons/fi';
+import { useFocusTrap, useModalEscape } from './modal';
 
 interface BottomSheetProps {
   open: boolean;
@@ -23,20 +24,14 @@ export function BottomSheet({ open, title, onClose, children, footer, accent }: 
   const [dragY, setDragY] = useState(0);
   const dragState = useRef({ active: false, startY: 0, startTime: 0, lastY: 0 });
 
+  useModalEscape(open, onClose);
+  useFocusTrap(open, sheetRef);
+
   const reset = useCallback(() => setDragY(0), []);
 
   useEffect(() => {
     if (!open) reset();
   }, [open, reset]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
 
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
     dragState.current = {
@@ -77,6 +72,7 @@ export function BottomSheet({ open, title, onClose, children, footer, accent }: 
       <div
         ref={sheetRef}
         className="sheet"
+        tabIndex={-1}
         style={{
           transform: `translateY(${dragY}px)`,
           transition: dragState.current.active ? 'none' : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',

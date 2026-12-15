@@ -5,9 +5,10 @@
  * `completedAt`, so it survives reloads without any extra bookkeeping.
  */
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { FiCheck, FiLock, FiSmartphone, FiTrendingUp, FiVolume2, FiVolumeX, FiZap } from 'react-icons/fi';
 import { formatDateShort, todayISO } from '../domain/date';
+import { useFocusTrap, useModalEscape } from './modal';
 import {
   ACHIEVEMENTS,
   comboActive,
@@ -20,6 +21,10 @@ import { useTasker } from '../state/store';
 export function ProgressHud() {
   const { settings, tasks, updateSettings } = useTasker();
   const [open, setOpen] = useState(false);
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  useModalEscape(open, () => setOpen(false));
+  useFocusTrap(open, panelRef);
 
   const progress = settings.progress;
   const level = levelForXp(progress.xp);
@@ -87,7 +92,14 @@ export function ProgressHud() {
       {open && (
         <>
           <div className="hud__backdrop" onClick={() => setOpen(false)} role="presentation" />
-          <div className="hud__panel" role="dialog" aria-label="Progress">
+          <div
+            ref={panelRef}
+            className="hud__panel"
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Progress"
+          >
             <header className="hud__panel-head">
               <div>
                 <span className="hud__panel-level">Level {level.level}</span>

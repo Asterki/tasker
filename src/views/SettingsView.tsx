@@ -15,6 +15,9 @@ import {
 } from '../domain/date';
 import { completionsByDay, currentStreak, levelForXp, ACHIEVEMENTS } from '../domain/progress';
 import { CATEGORY_COLORS, useTasker } from '../state/store';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { Dialog } from '../components/Dialog';
+import { PromptDialog } from '../components/PromptDialog';
 import {
   connectSync,
   disconnectSync,
@@ -58,7 +61,19 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
 
   const [status, setStatus] = useState<Status>(null);
   const [busy, setBusy] = useState(false);
+  const statusRef = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const [categoryDialog, setCategoryDialog] = useState<
+    | { kind: 'menu'; category: Category }
+    | { kind: 'create' }
+    | { kind: 'rename'; category: Category }
+    | { kind: 'delete'; category: Category }
+    | null
+  >(null);
+
+  useEffect(() => {
+    if (status) statusRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [status]);
 
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(getSyncStatus);
   const [syncInfo, setSyncInfo] = useState<SyncInfo | null>(null);
@@ -68,6 +83,7 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
   const [passphrase, setPassphrase] = useState('');
   const [syncBusy, setSyncBusy] = useState(false);
   const [confirmCreate, setConfirmCreate] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<'disconnect' | 'reset' | 'create' | null>(null);
 
   const [notifyStatus, setNotifyStatus] = useState<NotificationStatus>(getNotificationStatus);
   const [notifyBusy, setNotifyBusy] = useState(false);
@@ -137,17 +153,25 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
 
   async function handleRefreshNotifications() {
     setNotifyBusy(true);
-    await syncNotificationsNow(settings, tasks, projects);
-    const next = getNotificationStatus();
-    setNotifyBusy(false);
-    setStatus(
-      next.error
-        ? { tone: 'error', text: next.error }
-        : {
-            tone: 'ok',
-            text: `Reminder schedule refreshed · ${next.scheduled} armed for the next two days.`,
-          },
-    );
+    try {
+      await syncNotificationsNow(settings, tasks, projects);
+      const next = getNotificationStatus();
+      setStatus(
+        next.error
+          ? { tone: 'error', text: next.error }
+          : {
+              tone: 'ok',
+              text: `Reminder schedule refreshed · ${next.scheduled} armed for the next two days.`,
+            },
+      );
+    } catch (error) {
+      setStatus({
+        tone: 'error',
+        text: error instanceof Error ? error.message : 'Could not refresh the reminder schedule.',
+      });
+    } finally {
+      setNotifyBusy(false);
+    }
   }
 
   const handleConnect = async (allowCreate: boolean) => {
@@ -157,11 +181,13 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
       setSyncInfo(await getSyncInfo());
       setPassphrase('');
       setConfirmCreate(false);
+      setConfirmAction(null);
       setStatus({
         tone: 'ok',
         text: result.created ? 'New sync space created and linked.' : 'Connected. Your tasks are syncing.',
       });
     } catch (error) {
+      setConfirmAction(null);
       if (error instanceof NewSyncSpaceError) {
         setConfirmCreate(true);
         setStatus({
@@ -185,9 +211,18 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
       await disconnectSync();
       setSyncInfo(null);
       setConfirmCreate(false);
-      setStatus({ tone: 'ok', text: 'Sync disconnected. Local data is untouched.' });
+      setStatus({
+        tone: 'ok',
+        text: 'Sync disconnected. Local data is untouched; the relay copy remains under the same passphrase.',
+      });
+    } catch (error) {
+      setStatus({
+        tone: 'error',
+        text: error instanceof Error ? error.message : 'Could not disconnect sync.',
+      });
     } finally {
       setSyncBusy(false);
+      setConfirmAction(null);
     }
   };
 
@@ -207,7 +242,7 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
     const url = URL.createObjectURL(blob);
     const anchor = document.createElement('a');
     anchor.href = url;
-    anchor.download = `tasker-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    anchor.download = `tasker-backup-${todayISO()}.json`;
     anchor.click();
     URL.revokeObjectURL(url);
     setStatus({
@@ -227,33 +262,29 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
       setStatus({ tone: 'ok', text: `Restored ${parsed.tasks?.length ?? 0} tasks.` });
     } catch (error) {
       setStatus({ tone: 'error', text: `Import failed: ${(error as Error).message}` });
+    } finally {
+      setBusy(false);
     }
-    setBusy(false);
   }
 
   async function handleReset() {
-    if (!window.confirm('Erase every task, project, category and setting on this device?')) return;
     setBusy(true);
-    await resetEverything();
-    setStatus({ tone: 'ok', text: 'All local data was erased.' });
-    setBusy(false);
-  }
-
-  function handleCategoryMenu(category: Category) {
-    const choice = window.prompt(
-      `“${category.name}”\n\n1 — Rename\n2 — Change colour\n3 — Delete\n\nEnter a number:`,
-      '1',
-    );
-    if (choice === '1') {
-      const name = window.prompt('New category name', category.name);
-      if (name?.trim()) updateCategory(category.id, { name: name.trim() });
-    } else if (choice === '2') {
-      const index = CATEGORY_COLORS.indexOf(category.color);
-      updateCategory(category.id, { color: CATEGORY_COLORS[(index + 1) % CATEGORY_COLORS.length] });
-    } else if (choice === '3') {
-      if (window.confirm(`Delete “${category.name}”? Its projects move to Uncategorised.`)) {
-        deleteCategory(category.id);
-      }
+    try {
+      await resetEverything();
+      setSyncInfo(null);
+      setConfirmCreate(false);
+      setStatus({
+        tone: 'ok',
+        text: 'All local data was erased. Sync was disconnected; the encrypted copy on the relay remains under the same passphrase.',
+      });
+    } catch (error) {
+      setStatus({
+        tone: 'error',
+        text: error instanceof Error ? error.message : 'Could not reset local data.',
+      });
+    } finally {
+      setBusy(false);
+      setConfirmAction(null);
     }
   }
 
@@ -265,11 +296,47 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
           <p className="view__subtitle">Appearance, progress, workspace and data</p>
         </div>
         <button type="button" className="button" onClick={onOpenManual}>
-          Open user manual
+          Open manual
         </button>
       </header>
 
-      {status && <div className={`notice notice--${status.tone}`}>{status.text}</div>}
+      {status && (
+        <div
+          ref={statusRef}
+          className={`notice notice--${status.tone}`}
+          role="status"
+          aria-live="polite"
+        >
+          {status.text}
+        </div>
+      )}
+
+      <div className="card">
+        <h2 className="card__title">Appearance</h2>
+        <div className="card__row">
+          <div className="field">
+            <span className="field__label">Theme</span>
+            <div className="segmented" role="group" aria-label="Theme">
+              {(
+                [
+                  ['nordic-light', 'Light'],
+                  ['nordic-dark', 'Dark'],
+                ] as const
+              ).map(([theme, label]) => (
+                <button
+                  key={theme}
+                  type="button"
+                  className={`segmented__item${settings.theme === theme ? ' segmented__item--active' : ''}`}
+                  aria-pressed={settings.theme === theme}
+                  onClick={() => patch({ theme })}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </div>
 
       <div className="card">
         <h2 className="card__title">Progress</h2>
@@ -339,17 +406,6 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
             />
             <span>Haptic feedback</span>
           </label>
-          <label className="field">
-            <span className="field__label">Theme</span>
-            <select
-              className="input"
-              value={settings.theme}
-              onChange={(event) => patch({ theme: event.target.value as Settings['theme'] })}
-            >
-              <option value="nordic-light">GitHub Light</option>
-              <option value="nordic-dark">GitHub Dark</option>
-            </select>
-          </label>
         </div>
 
         <div className="hud__achievements">
@@ -391,7 +447,11 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
               <span className="muted">
                 {projects.filter((project) => project.categoryId === category.id).length} projects
               </span>
-              <button type="button" className="link-button" onClick={() => handleCategoryMenu(category)}>
+              <button
+                type="button"
+                className="link-button"
+                onClick={() => setCategoryDialog({ kind: 'menu', category })}
+              >
                 manage
               </button>
             </li>
@@ -401,10 +461,7 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
           <button
             type="button"
             className="button"
-            onClick={() => {
-              const name = window.prompt('Category name — e.g. Work, Personal');
-              if (name?.trim()) createCategory(name.trim());
-            }}
+            onClick={() => setCategoryDialog({ kind: 'create' })}
           >
             New category
           </button>
@@ -438,7 +495,12 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
           <button type="button" className="button" onClick={() => fileInput.current?.click()} disabled={busy}>
             Import JSON
           </button>
-          <button type="button" className="button button--danger" onClick={() => void handleReset()} disabled={busy}>
+          <button
+            type="button"
+            className="button button--danger"
+            onClick={() => setConfirmAction('reset')}
+            disabled={busy}
+          >
             Reset app
           </button>
         </div>
@@ -500,7 +562,7 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
               <button
                 type="button"
                 className="button"
-                onClick={() => void handleDisconnect()}
+                onClick={() => setConfirmAction('disconnect')}
                 disabled={syncBusy}
               >
                 Disconnect
@@ -545,7 +607,7 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
                 <button
                   type="button"
                   className="button button--danger"
-                  onClick={() => void handleConnect(true)}
+                  onClick={() => setConfirmAction('create')}
                   disabled={syncBusy}
                 >
                   Create new space
@@ -735,6 +797,125 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
           </div>
         </dl>
       </div>
+
+      {categoryDialog?.kind === 'menu' && (
+        <Dialog
+          title={categoryDialog.category.name}
+          onClose={() => setCategoryDialog(null)}
+          className="modal--confirm"
+          footer={
+            <button type="button" className="button" onClick={() => setCategoryDialog(null)}>
+              Close
+            </button>
+          }
+        >
+          <div className="dialog-menu">
+            <button
+              type="button"
+              className="button"
+              onClick={() =>
+                setCategoryDialog({ kind: 'rename', category: categoryDialog.category })
+              }
+            >
+              Rename category
+            </button>
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                const { category } = categoryDialog;
+                const index = CATEGORY_COLORS.indexOf(category.color);
+                updateCategory(category.id, {
+                  color: CATEGORY_COLORS[(index + 1) % CATEGORY_COLORS.length],
+                });
+                setCategoryDialog(null);
+              }}
+            >
+              Change colour
+            </button>
+            <button
+              type="button"
+              className="button button--danger"
+              onClick={() =>
+                setCategoryDialog({ kind: 'delete', category: categoryDialog.category })
+              }
+            >
+              Delete category
+            </button>
+          </div>
+        </Dialog>
+      )}
+      {categoryDialog?.kind === 'create' && (
+        <PromptDialog
+          title="New category"
+          label="Category name"
+          placeholder="Work, Personal"
+          confirmLabel="Create category"
+          onSubmit={(name) => {
+            createCategory(name);
+            setCategoryDialog(null);
+          }}
+          onCancel={() => setCategoryDialog(null)}
+        />
+      )}
+      {categoryDialog?.kind === 'rename' && (
+        <PromptDialog
+          title="Rename category"
+          label="Category name"
+          initialValue={categoryDialog.category.name}
+          confirmLabel="Save name"
+          onSubmit={(name) => {
+            updateCategory(categoryDialog.category.id, { name });
+            setCategoryDialog(null);
+          }}
+          onCancel={() => setCategoryDialog(null)}
+        />
+      )}
+      {categoryDialog?.kind === 'delete' && (
+        <ConfirmDialog
+          title="Delete category?"
+          message={`Delete “${categoryDialog.category.name}”? Its projects move to Uncategorised.`}
+          confirmLabel="Delete category"
+          danger
+          onConfirm={() => {
+            deleteCategory(categoryDialog.category.id);
+            setCategoryDialog(null);
+          }}
+          onCancel={() => setCategoryDialog(null)}
+        />
+      )}
+
+      {confirmAction === 'disconnect' && (
+        <ConfirmDialog
+          title="Disconnect sync?"
+          message="Local data stays on this device. The encrypted copy on the relay remains under the same passphrase."
+          confirmLabel="Disconnect"
+          busy={syncBusy}
+          onConfirm={() => void handleDisconnect()}
+          onCancel={() => setConfirmAction(null)}
+        />
+      )}
+      {confirmAction === 'reset' && (
+        <ConfirmDialog
+          title="Reset Tasker?"
+          message="This erases every task, project, category and setting on this device. Sync will be disconnected; the encrypted copy on the relay remains under the same passphrase."
+          confirmLabel="Reset app"
+          danger
+          busy={busy}
+          onConfirm={() => void handleReset()}
+          onCancel={() => setConfirmAction(null)}
+        />
+      )}
+      {confirmAction === 'create' && (
+        <ConfirmDialog
+          title="Create a new sync space?"
+          message="This passphrase has no data on the relay yet. Create a space to start syncing with it? The encrypted copy will live on the relay under this passphrase."
+          confirmLabel="Create new space"
+          busy={syncBusy}
+          onConfirm={() => void handleConnect(true)}
+          onCancel={() => setConfirmAction(null)}
+        />
+      )}
     </section>
   );
 }

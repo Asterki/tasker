@@ -14,6 +14,7 @@ import {
   FiChevronRight,
   FiInbox,
   FiList,
+  FiMap,
   FiMapPin,
   FiMoreHorizontal,
   FiPlus,
@@ -112,6 +113,7 @@ export function Sidebar({
         <button
           type="button"
           className={`rail__item rail__item--nested${active ? ' rail__item--active' : ''}`}
+          aria-current={active ? 'page' : undefined}
           onClick={() => select('project', { projectId: project.id })}
         >
           <span className="dot" style={{ background: project.color }} />
@@ -141,11 +143,13 @@ export function Sidebar({
 
   return (
     <aside className="rail" aria-label="Primary navigation">
+      <div className="rail__scroll">
       <nav className="rail__group">
         <span className="rail__heading">Smart lists</span>
         <button
           type="button"
           className={`rail__item${isScope('scheduled') ? ' rail__item--active' : ''}`}
+          aria-current={isScope('scheduled') ? 'page' : undefined}
           onClick={() => select('scheduled')}
         >
           <span className="rail__glyph"><FiCalendar aria-hidden="true" /></span> Scheduled
@@ -154,6 +158,7 @@ export function Sidebar({
         <button
           type="button"
           className={`rail__item${isScope('today') ? ' rail__item--active' : ''}`}
+          aria-current={isScope('today') ? 'page' : undefined}
           onClick={() => select('today')}
         >
           <span className="rail__glyph"><FiStar aria-hidden="true" /></span> Today
@@ -162,6 +167,7 @@ export function Sidebar({
         <button
           type="button"
           className={`rail__item${isScope('inbox') ? ' rail__item--active' : ''}`}
+          aria-current={isScope('inbox') ? 'page' : undefined}
           onClick={() => select('inbox')}
         >
           <span className="rail__glyph"><FiInbox aria-hidden="true" /></span> Inbox
@@ -170,6 +176,7 @@ export function Sidebar({
         <button
           type="button"
           className={`rail__item${isScope('all') ? ' rail__item--active' : ''}`}
+          aria-current={isScope('all') ? 'page' : undefined}
           onClick={() => select('all')}
         >
           <span className="rail__glyph"><FiList aria-hidden="true" /></span> All tasks
@@ -178,10 +185,31 @@ export function Sidebar({
         <button
           type="button"
           className={`rail__item${isScope('completed') ? ' rail__item--active' : ''}`}
+          aria-current={isScope('completed') ? 'page' : undefined}
           onClick={() => select('completed')}
         >
           <span className="rail__glyph"><FiCheckCircle aria-hidden="true" /></span> Completed
           <span className="rail__count">{stats.completed}</span>
+        </button>
+      </nav>
+
+      <nav className="rail__group" aria-label="Views">
+        <span className="rail__heading">Views</span>
+        <button
+          type="button"
+          className={`rail__item${selection.view === 'calendar' ? ' rail__item--active' : ''}`}
+          aria-current={selection.view === 'calendar' ? 'page' : undefined}
+          onClick={() => onSelect({ ...selection, view: 'calendar' })}
+        >
+          <span className="rail__glyph"><FiCalendar aria-hidden="true" /></span> Calendar
+        </button>
+        <button
+          type="button"
+          className={`rail__item${selection.view === 'roadmap' ? ' rail__item--active' : ''}`}
+          aria-current={selection.view === 'roadmap' ? 'page' : undefined}
+          onClick={() => onSelect({ ...selection, view: 'roadmap' })}
+        >
+          <span className="rail__glyph"><FiMap aria-hidden="true" /></span> Roadmap
         </button>
       </nav>
 
@@ -214,6 +242,7 @@ export function Sidebar({
                 <button
                   type="button"
                   className={`rail__item rail__item--category${active ? ' rail__item--active' : ''}`}
+                  aria-current={active ? 'page' : undefined}
                   onClick={() => select('category', { categoryId: category.id })}
                 >
                   <span
@@ -265,6 +294,7 @@ export function Sidebar({
                 className={`rail__item rail__item--category${
                   isScope('category') && selection.categoryId === null ? ' rail__item--active' : ''
                 }`}
+                aria-current={isScope('category') && selection.categoryId === null ? 'page' : undefined}
                 onClick={() => select('category', { categoryId: null })}
               >
                 <span
@@ -315,6 +345,7 @@ export function Sidebar({
               className={`rail__item${
                 isScope('place') && selection.place === place.name ? ' rail__item--active' : ''
               }`}
+              aria-current={isScope('place') && selection.place === place.name ? 'page' : undefined}
               onClick={() => select('place', { place: place.name })}
             >
               <span className="rail__glyph"><FiMapPin aria-hidden="true" /></span>
@@ -324,11 +355,13 @@ export function Sidebar({
           ))}
         </nav>
       )}
+      </div>
 
       <div className="rail__footer">
         <button
           type="button"
           className={`rail__item${selection.view === 'settings' ? ' rail__item--active' : ''}`}
+          aria-current={selection.view === 'settings' ? 'page' : undefined}
           onClick={() => onSelect({ ...selection, view: 'settings', projectId: null, categoryId: null, place: null })}
         >
           <span className="rail__glyph"><FiSettings aria-hidden="true" /></span> Settings

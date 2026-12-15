@@ -3,10 +3,12 @@
  * desktop side panel — the content is identical, only the chrome differs.
  */
 
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { FiX } from 'react-icons/fi';
 import type { Priority, Task } from '../domain/types';
 import { formatDate, formatTime, spanLength, addDays, todayISO } from '../domain/date';
+import { ConfirmDialog } from './ConfirmDialog';
+import { PromptDialog } from './PromptDialog';
 import { RecurrenceEditor } from './RecurrenceEditor';
 import { TaskTree } from './TaskTree';
 import { QuickAdd } from './QuickAdd';
@@ -40,6 +42,8 @@ export function TaskDetail({ task, onClose, onOpenTask }: TaskDetailProps) {
     removeTag,
   } = useTasker();
   const childrenMap = useTaskChildren();
+  const [tagPromptOpen, setTagPromptOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   const children = childrenMap.get(task.id) ?? [];
   const parent = task.parentId ? tasks.find((item) => item.id === task.parentId) ?? null : null;
@@ -313,10 +317,7 @@ export function TaskDetail({ task, onClose, onOpenTask }: TaskDetailProps) {
               <button
                 type="button"
                 className="link-button"
-                onClick={() => {
-                  const name = window.prompt('New tag name');
-                  if (name) addTag(project.id, name);
-                }}
+                onClick={() => setTagPromptOpen(true)}
               >
                 + new tag
               </button>
@@ -413,23 +414,44 @@ export function TaskDetail({ task, onClose, onOpenTask }: TaskDetailProps) {
         >
           Schedule tomorrow
         </button>
-        <button
-          type="button"
-          className="button button--danger"
-          onClick={() => {
-            const nested = descendantIds(task.id).length;
-            const message = nested
-              ? `Delete “${task.title}” and its ${nested} nested task${nested === 1 ? '' : 's'}?`
-              : `Delete “${task.title}”?`;
-            if (window.confirm(message)) {
-              deleteTask(task.id);
-              onClose();
-            }
-          }}
-        >
+        <button type="button" className="button button--danger" onClick={() => setConfirmDelete(true)}>
           Delete
         </button>
       </div>
+
+      {tagPromptOpen && project && (
+        <PromptDialog
+          title="New tag"
+          label="Tag name"
+          confirmLabel="Add tag"
+          onSubmit={(name) => {
+            addTag(project.id, name);
+            setTagPromptOpen(false);
+          }}
+          onCancel={() => setTagPromptOpen(false)}
+        />
+      )}
+
+      {confirmDelete && (
+        <ConfirmDialog
+          title="Delete task?"
+          message={
+            descendantIds(task.id).length > 0
+              ? `Delete “${task.title}” and its ${descendantIds(task.id).length} nested task${
+                  descendantIds(task.id).length === 1 ? '' : 's'
+                }?`
+              : `Delete “${task.title}”?`
+          }
+          confirmLabel="Delete task"
+          danger
+          onConfirm={() => {
+            deleteTask(task.id);
+            setConfirmDelete(false);
+            onClose();
+          }}
+          onCancel={() => setConfirmDelete(false)}
+        />
+      )}
     </div>
   );
 }

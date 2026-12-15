@@ -12,6 +12,7 @@ import { formatDate, relativeDayLabel, todayISO } from '../domain/date';
 import { useProjectMap, useTaskChildren, useTasker } from '../state/store';
 import { useDebouncedValue } from '../state/hooks';
 import { DEFAULT_FILTERS, FilterBar, type FilterState, type GroupKey } from '../components/FilterBar';
+import { PromptDialog } from '../components/PromptDialog';
 import { QuickAdd } from '../components/QuickAdd';
 import { TaskTree } from '../components/TaskTree';
 import type { TaskScope } from '../state/navigation';
@@ -98,6 +99,7 @@ export function TasksView({
   const projectMap = useProjectMap();
   const childrenMap = useTaskChildren();
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
+  const [tagPromptOpen, setTagPromptOpen] = useState(false);
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const debouncedSearch = useDebouncedValue(filters.search, 200);
   const searchRef = useRef<HTMLInputElement>(null);
@@ -213,10 +215,7 @@ export function TasksView({
           <button
             type="button"
             className="link-button"
-            onClick={() => {
-              const name = window.prompt('New tag name');
-              if (name?.trim()) addTag(project.id, name);
-            }}
+            onClick={() => setTagPromptOpen(true)}
           >
             + tag
           </button>
@@ -269,11 +268,22 @@ export function TasksView({
           ))}
         </div>
       )}
+
+      {tagPromptOpen && project && (
+        <PromptDialog
+          title="New tag"
+          label="Tag name"
+          confirmLabel="Add tag"
+          onSubmit={(name) => {
+            addTag(project.id, name);
+            setTagPromptOpen(false);
+          }}
+          onCancel={() => setTagPromptOpen(false)}
+        />
+      )}
     </section>
   );
 }
-
-/** Creates a tag on the current project without leaving the view. */
 function groupTasks(
   tasks: Task[],
   groupBy: GroupKey,

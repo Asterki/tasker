@@ -33,13 +33,17 @@ Category        Work, Personal, …            ← groups projects
 
 ```
 ┌──────────────────────────────────────────────────────────────────────────┐
-│ [ Search tasks ]                   ( 3 ) ↑4 ⚡2× ✓7   ☾ ?  + Add task │
+│ [ Search tasks ]                      ◉3 ↑4 ⚡2× ✓7      + Add task     │
 ├───────────────┬──────────────────────────────────────────────────────────┤
 │ Scheduled     │                                                          │
 │ Today         │                     Active view                          │
 │ Inbox         │          Tasks · Calendar · Roadmap · Settings           │
 │ All tasks     │                                                          │
 │ Completed     │                                                          │
+│ ───────────   │                                                          │
+│ VIEWS         │                                                          │
+│  Calendar     │                                                          │
+│  Roadmap      │                                                          │
 │ ───────────   │                                                          │
 │ CATEGORIES +  │                                                          │
 │  ▾ ● Work     │                                                          │
@@ -49,14 +53,18 @@ Category        Work, Personal, …            ← groups projects
 │ ───────────   │                                                          │
 │ PLACES        │                                                          │
 │  @desk @home  │                                                          │
-├───────────────┴──────────────────────────────────────────────────────────┤
-│ Settings   User manual              ● Local-first · Offline ready        │
-└──────────────────────────────────────────────────────────────────────────┘
+│ ───────────   │                                                          │
+│ Settings      │                                                          │
+│ User manual   │                                                          │
+└───────────────┴──────────────────────────────────────────────────────────┘
 ```
 
-The global menu bar spans the top edge with search on the left and utility
-actions on the right. The left rail holds navigation. Clicking a task opens the
-detail panel on the right.
+The global menu bar spans the top edge with search on the left and the progress
+HUD plus **+ Add task** on the right. The left rail holds navigation; its
+scrollable groups sit above a pinned footer with **Settings** and
+**User manual**. Clicking a task opens the detail panel on the right. The
+desktop detail panel is not modal, so global shortcuts including `?` keep
+working while it is open; `Esc` closes it when it is the top-most surface.
 
 The badge in the top bar is your **progress HUD**: level ring, streak, current
 combo and how many you have finished today. Click it for the full breakdown.
@@ -221,10 +229,12 @@ skipped and only the XP label and toasts remain.
 | `3` | Roadmap view |
 | `4` | Settings |
 | `t` | Jump to Today |
-| `?` | Open this manual |
-| `Esc` | Close the open panel, sheet, or dropdown |
+| `?` | Toggle this manual (opens only when no other modal is open) |
+| `Esc` | Close only the top-most open dialog, sheet, panel or HUD |
 
-Shortcuts are disabled while you are typing in a field.
+Shortcuts are disabled while you are typing in a field and while a modal dialog,
+mobile bottom sheet, manual or the progress HUD is open. The desktop task detail
+panel is non-modal, so shortcuts stay active while it is open.
 
 ---
 
@@ -281,7 +291,9 @@ Everything lives in **Settings → Data**.
   topic and access token, so keep the file private.
 - **Import JSON** restores that snapshot. Import *replaces* the current state, so
   export first if you are unsure.
-- **Reset app** erases all local data. This cannot be undone.
+- **Reset app** erases all local data on this device. This cannot be undone.
+  Sync is disconnected as part of the reset; the encrypted copy on the relay
+  remains under the same passphrase.
 
 Keep the exported file somewhere safe — it is the only copy of your data.
 

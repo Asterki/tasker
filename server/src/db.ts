@@ -8,22 +8,37 @@
  */
 
 import Database from 'better-sqlite3';
-import { mkdirSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
-const databasePath = process.env.DB_PATH
-  ? resolve(process.env.DB_PATH)
-  : resolve(process.cwd(), 'data', 'tasker.db');
+const APP_ID = 'tasker';
+export const ENTITY_TYPES = ['task', 'category', 'project', 'place', 'settings'] as const;
+export type EntityType = (typeof ENTITY_TYPES)[number];
+const EXCLUSIVE_TYPES = new Set<string>(['task', 'project', 'place']);
 
-mkdirSync(dirname(databasePath), { recursive: true });
+const REQUIRED_COLUMNS: Record<string, string[]> = {
+  users: ['key_hash', 'head_seq', 'min_seq', 'created_at'],
+  changes: [
+    'seq',
+    'user_id',
+    'change_id',
+    'client_id',
+    'entity_type',
+    'entity_id',
+    'hlc',
+    'deleted',
+    'payload',
+    'created_at',
+  ],
+  entities: ['user_id', 'entity_type', 'entity_id', 'hlc', 'deleted', 'payload', 'seq'],
+};
 
-export const db = new Database(databasePath);
+const SCHEMA_SQL = `
+  CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+  );
 
-db.pragma('journal_mode = WAL');
-db.pragma('busy_timeout = 5000');
-db.pragma('foreign_keys = OFF');
-
-db.exec(`
   CREATE TABLE IF NOT EXISTS users (
     key_hash   TEXT PRIMARY KEY,
     head_seq   INTEGER NOT NULL DEFAULT 0,
@@ -60,7 +75,127 @@ db.exec(`
 
   CREATE INDEX IF NOT EXISTS entities_snapshot
     ON entities (user_id, entity_type, entity_id);
-`);
+`;
+
+function inspectDatabase(handle: Database.Database, path: string): 'fresh' | 'identified' | 'legacy' {
+  const tables = (
+    handle
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'")
+      .all() as Array<{ name: string }>
+  ).map((row) => row.name);
+
+  if (tables.length === 0) return 'fresh';
+
+  if (tables.includes('meta')) {
+    const metaColumns = new Set(
+      (handle.prepare('PRAGMA table_info(meta)').all() as Array<{ name: string }>).map((row) => row.name),
+    );
+    if (!metaColumns.has('key') || !metaColumns.has('value')) {
+      throw new Error(`Refusing to open database with unexpected meta schema as ${APP_ID}: ${path}`);
+    }
+    const stored = handle
+      .prepare("SELECT value FROM meta WHERE key = 'app_id'")
+      .get() as { value: string } | undefined;
+    if (stored) {
+      if (stored.value !== APP_ID) {
+        throw new Error(`Refusing to open ${stored.value} database as ${APP_ID}: ${path}`);
+      }
+      return 'identified';
+    }
+  }
+
+  const ownTables = ['users', 'changes', 'entities'];
+  const present = ownTables.filter((table) => tables.includes(table));
+  if (present.length === 0) {
+    throw new Error(`Refusing to open unrecognized database as ${APP_ID}: ${path}`);
+  }
+  if (present.length !== ownTables.length) {
+    throw new Error(`Refusing to open database with unexpected schema as ${APP_ID}: ${path}`);
+  }
+  for (const table of ownTables) {
+    const columns = new Set(
+      (handle.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>).map((row) => row.name),
+    );
+    for (const column of REQUIRED_COLUMNS[table]) {
+      if (!columns.has(column)) {
+        throw new Error(`Refusing to open database with unexpected ${table} schema as ${APP_ID}: ${path}`);
+      }
+    }
+  }
+
+  const allowed = new Set<string>(ENTITY_TYPES);
+  const usedTypes = handle
+    .prepare(
+      `SELECT DISTINCT entity_type FROM entities
+       UNION SELECT DISTINCT entity_type FROM changes`,
+    )
+    .all() as Array<{ entity_type: string }>;
+  const foreign = usedTypes.find((row) => !allowed.has(row.entity_type));
+  if (foreign) {
+    throw new Error(
+      `Refusing to open database containing ${foreign.entity_type} rows as ${APP_ID}: ${path}`,
+    );
+  }
+  if (
+    usedTypes.length > 0 &&
+    !usedTypes.some((row) => EXCLUSIVE_TYPES.has(row.entity_type)) &&
+    process.env.LEGACY_DB_APP_ID !== APP_ID
+  ) {
+    throw new Error(
+      `Legacy database contains no ${APP_ID}-specific entity types and cannot be identified as ${APP_ID}: ${path}. ` +
+        `Set LEGACY_DB_APP_ID=${APP_ID} to claim it.`,
+    );
+  }
+  return 'legacy';
+}
+
+function openRelayDatabase(path: string): Database.Database {
+  if (existsSync(path)) {
+    const probe = new Database(path, { readonly: true, fileMustExist: true });
+    try {
+      probe.pragma('busy_timeout = 5000');
+      inspectDatabase(probe, path);
+    } finally {
+      probe.close();
+    }
+  }
+  const handle = new Database(path);
+  handle.pragma('busy_timeout = 5000');
+  handle.pragma('foreign_keys = OFF');
+  inspectDatabase(handle, path);
+
+  const init = handle.transaction(() => {
+    handle.exec(SCHEMA_SQL);
+    const stored = handle
+      .prepare("SELECT value FROM meta WHERE key = 'app_id'")
+      .get() as { value: string } | undefined;
+    if (stored) {
+      if (stored.value !== APP_ID) {
+        throw new Error(`Refusing to open ${stored.value} database as ${APP_ID}: ${path}`);
+      }
+      return;
+    }
+    inspectDatabase(handle, path);
+    handle.prepare("INSERT OR IGNORE INTO meta (key, value) VALUES ('app_id', ?)").run(APP_ID);
+    const confirmed = handle
+      .prepare("SELECT value FROM meta WHERE key = 'app_id'")
+      .get() as { value: string } | undefined;
+    if (confirmed?.value !== APP_ID) {
+      throw new Error(`Refusing to open database as ${APP_ID}: ${path}`);
+    }
+  });
+  init.immediate();
+  handle.pragma('journal_mode = WAL');
+  return handle;
+}
+
+const databasePath = process.env.DB_PATH
+  ? resolve(process.env.DB_PATH)
+  : resolve(process.cwd(), 'data', 'tasker.db');
+
+mkdirSync(dirname(databasePath), { recursive: true });
+
+export const db = openRelayDatabase(databasePath);
 
 export interface UserRow {
   key_hash: string;
@@ -97,9 +232,6 @@ export interface StoredEntity {
   deleted: number;
   payload: string;
 }
-
-export const ENTITY_TYPES = ['task', 'category', 'project', 'place', 'settings'] as const;
-export type EntityType = (typeof ENTITY_TYPES)[number];
 
 const insertUser = db.prepare(
   'INSERT OR IGNORE INTO users (key_hash, created_at) VALUES (?, ?)',
