@@ -7,13 +7,14 @@
  * separate stores so domain records stay clean.
  */
 
-import type { Category, NotificationSettings, Place, Project, Settings, Tag, Task } from '../domain/types';
+import type { Category, NotificationSettings, Place, Project, SavedView, Settings, Tag, Task, TrashRecord } from '../domain/types';
 import { DEFAULT_NOTIFICATIONS, DEFAULT_SETTINGS } from '../domain/types';
 import { deviceTimezone, isValidTimezone } from '../domain/date';
+import { seriesTemplateFromTask } from '../domain/recurrence';
 
 const DB_NAME = 'tasker';
-/** v2 added `categories` and multi-day fields; v3 removed push; v4 added sync; v5 added ntfy reminders. */
-const DB_VERSION = 5;
+/** v2 categories/multi-day; v3 removed push; v4 sync; v5 ntfy reminders; v6 trash. */
+const DB_VERSION = 6;
 
 export const STORE = {
   tasks: 'tasks',
@@ -31,6 +32,8 @@ export const SYNC_STORE = {
 
 /** Device-local ledger of reminders published to ntfy. Never synced. */
 export const NOTIFY_STORE = 'ntfy_scheduled';
+/** Device-local deleted-item snapshots for undo/restore. Never synced. */
+export const TRASH_STORE = 'trash';
 
 export interface ScheduledReminderRecord {
   /** ntfy sequence id; also the IndexedDB key. */
@@ -115,6 +118,9 @@ export function openDatabase(): Promise<IDBDatabase> {
         const notify = db.createObjectStore(NOTIFY_STORE, { keyPath: 'id' });
         notify.createIndex('byTask', 'taskId');
       }
+      if (!db.objectStoreNames.contains(TRASH_STORE)) {
+        db.createObjectStore(TRASH_STORE, { keyPath: 'id' });
+      }
     };
 
     open.onsuccess = () => resolve(open.result);
@@ -193,7 +199,7 @@ async function clearStore(store: StoreName): Promise<void> {
  * verbatim, so older rows simply read back with the new fields defaulted.
  */
 export function normalizeTask(task: Task): Task {
-  return {
+  const base: Task = {
     id: task.id,
     title: task.title ?? 'Untitled task',
     notes: task.notes ?? '',
@@ -209,6 +215,7 @@ export function normalizeTask(task: Task): Task {
     tags: task.tags ?? [],
     lane: task.lane ?? '',
     recurrence: task.recurrence ?? null,
+    seriesTemplate: null,
     reminder: task.reminder ?? true,
     completed: task.completed ?? false,
     completedAt: task.completedAt ?? null,
@@ -217,6 +224,18 @@ export function normalizeTask(task: Task): Task {
     createdAt: task.createdAt ?? Date.now(),
     updatedAt: task.updatedAt ?? task.createdAt ?? Date.now(),
   };
+  const stored = task.seriesTemplate;
+  if (stored && typeof stored === 'object') {
+    base.seriesTemplate = {
+      ...seriesTemplateFromTask(base),
+      ...stored,
+      tags: Array.isArray(stored.tags) ? stored.tags : base.tags,
+      recurrence: stored.recurrence ?? base.recurrence,
+    };
+  } else if (base.recurrence) {
+    base.seriesTemplate = seriesTemplateFromTask(base);
+  }
+  return base;
 }
 
 export function normalizeProject(project: Project): Project {
@@ -229,6 +248,36 @@ export function normalizeProject(project: Project): Project {
     order: project.order ?? 0,
     createdAt: project.createdAt ?? Date.now(),
   };
+}
+
+const SAVED_VIEW_SORTS = new Set(['date', 'priority', 'created', 'alpha', 'manual']);
+const SAVED_VIEW_GROUPS = new Set(['day', 'project', 'priority', 'place', 'lane', 'none']);
+
+function sanitizeSavedViews(value: SavedView[] | undefined): SavedView[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((view) => {
+    if (!view || typeof view.id !== 'string' || typeof view.name !== 'string') return [];
+    const name = view.name.trim();
+    if (!name) return [];
+    const priority: SavedView['priority'] =
+      view.priority === 'all'
+        ? 'all'
+        : [1, 2, 3, 4].includes(Number(view.priority))
+          ? (Number(view.priority) as SavedView['priority'])
+          : 'all';
+    return [
+      {
+        id: view.id,
+        name,
+        scope: typeof (view as { scope?: unknown }).scope === 'string' ? (view as { scope: string }).scope : 'all',
+        search: typeof view.search === 'string' ? view.search : '',
+        sort: SAVED_VIEW_SORTS.has(view.sort) ? view.sort : 'date',
+        groupBy: SAVED_VIEW_GROUPS.has(view.groupBy) ? view.groupBy : 'day',
+        priority,
+        showCompleted: Boolean(view.showCompleted),
+      },
+    ];
+  });
 }
 
 export function normalizeSettings(stored: Partial<Settings> | null | undefined): Settings {
@@ -249,6 +298,10 @@ export function normalizeSettings(stored: Partial<Settings> | null | undefined):
       typeof value.timezone === 'string' && isValidTimezone(value.timezone)
         ? value.timezone
         : deviceTimezone(),
+    savedViews: sanitizeSavedViews(value.savedViews),
+    backupReminderDays: Number.isFinite(Number(value.backupReminderDays))
+      ? Math.min(365, Math.max(0, Math.round(Number(value.backupReminderDays))))
+      : DEFAULT_SETTINGS.backupReminderDays,
     notifications: {
       enabled: notifications.enabled ?? DEFAULT_NOTIFICATIONS.enabled,
       serverUrl:
@@ -256,7 +309,10 @@ export function normalizeSettings(stored: Partial<Settings> | null | undefined):
           ? notifications.serverUrl.trim()
           : DEFAULT_NOTIFICATIONS.serverUrl,
       topic: typeof notifications.topic === 'string' ? notifications.topic.trim() : '',
-      token: typeof notifications.token === 'string' ? notifications.token.trim() : '',
+      token:
+        typeof notifications.token === 'string'
+          ? notifications.token.trim().replace(/^bearer\s+/i, '').trim()
+          : '',
       allDayCount: Number.isFinite(allDayCount)
         ? Math.min(5, Math.max(1, Math.round(allDayCount)))
         : DEFAULT_NOTIFICATIONS.allDayCount,
@@ -270,19 +326,24 @@ export interface DatabaseSnapshot {
   projects: Project[];
   places: Place[];
   settings: Settings;
+  trash: TrashRecord[];
 }
 
 /** Loads the complete application state in one shot (used on boot). */
 export async function loadSnapshot(): Promise<DatabaseSnapshot> {
   const db = await openDatabase();
-  const tx = db.transaction([STORE.tasks, STORE.categories, STORE.projects, STORE.places, STORE.settings], 'readonly');
+  const tx = db.transaction(
+    [STORE.tasks, STORE.categories, STORE.projects, STORE.places, STORE.settings, TRASH_STORE],
+    'readonly',
+  );
 
-  const [tasks, categories, projects, places, settings] = await Promise.all([
+  const [tasks, categories, projects, places, settings, trash] = await Promise.all([
     request(tx.objectStore(STORE.tasks).getAll() as IDBRequest<Task[]>),
     request(tx.objectStore(STORE.categories).getAll() as IDBRequest<Category[]>),
     request(tx.objectStore(STORE.projects).getAll() as IDBRequest<Project[]>),
     request(tx.objectStore(STORE.places).getAll() as IDBRequest<Place[]>),
     request(tx.objectStore(STORE.settings).get(SETTINGS_KEY) as IDBRequest<Settings | undefined>),
+    request(tx.objectStore(TRASH_STORE).getAll() as IDBRequest<TrashRecord[]>),
   ]);
 
   return {
@@ -291,6 +352,7 @@ export async function loadSnapshot(): Promise<DatabaseSnapshot> {
     projects: projects.map(normalizeProject).sort((a, b) => a.order - b.order),
     places,
     settings: normalizeSettings(settings),
+    trash: trash.sort((a, b) => b.deletedAt - a.deletedAt),
   };
 }
 
@@ -367,6 +429,32 @@ export const scheduledReminders = {
   },
 };
 
+export const dbTrash = {
+  async all(): Promise<TrashRecord[]> {
+    const database = await openDatabase();
+    const tx = database.transaction(TRASH_STORE, 'readonly');
+    return request(tx.objectStore(TRASH_STORE).getAll() as IDBRequest<TrashRecord[]>);
+  },
+  async put(record: TrashRecord): Promise<void> {
+    const database = await openDatabase();
+    const tx = database.transaction(TRASH_STORE, 'readwrite');
+    tx.objectStore(TRASH_STORE).put(record);
+    await transactionDone(tx);
+  },
+  async remove(id: string): Promise<void> {
+    const database = await openDatabase();
+    const tx = database.transaction(TRASH_STORE, 'readwrite');
+    tx.objectStore(TRASH_STORE).delete(id);
+    await transactionDone(tx);
+  },
+  async clear(): Promise<void> {
+    const database = await openDatabase();
+    const tx = database.transaction(TRASH_STORE, 'readwrite');
+    tx.objectStore(TRASH_STORE).clear();
+    await transactionDone(tx);
+  },
+};
+
 /** Wipes every domain store — used by the "Reset app" action. */
 export async function clearAll(): Promise<void> {
   await Promise.all([
@@ -375,6 +463,7 @@ export async function clearAll(): Promise<void> {
     db.projects.clear(),
     db.places.clear(),
     db.settings.clear(),
+    dbTrash.clear(),
   ]);
 }
 

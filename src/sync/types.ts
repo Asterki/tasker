@@ -24,13 +24,33 @@ export interface SyncStatus {
   state: SyncState;
   pending: number;
   lastSyncAt: number;
+  lastPulledAt: number;
+  lastPushedAt: number;
+  conflicts: number;
   error: string | null;
+}
+
+export interface SyncEvent {
+  at: number;
+  kind: 'push' | 'pull' | 'merge' | 'conflict' | 'error' | 'lifecycle';
+  text: string;
+}
+
+export interface SyncPreview {
+  pending: number;
+  items: { entityType: string; label: string; deleted: boolean }[];
+}
+
+export interface SyncDevice {
+  id: string;
+  lastSeen: number;
 }
 
 export interface SyncInfo {
   serverUrl: string;
   fingerprint: string;
   lastSyncAt: number;
+  deviceId: string;
 }
 
 export interface RemoteChange {

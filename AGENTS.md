@@ -40,3 +40,92 @@ You are an expert full-stack developer. Build an end-to-end, fully functional, p
 ### Required Deliverables
 1. Complete, functional code files containing the complete implementation for the frontend app, service worker, serverless API endpoint, and deployment config files.
 2. An inline Markdown User Manual explaining the application layout, shortcuts, natural language syntax tokens (`@`, `!`, `#`), backup instructions, and how notifications are initialized.
+
+---
+
+## Implementation Log — 2026-12-24
+
+Working record for the mobile nav, recurrence, calendar density and polish stages.
+Read this after completing the stages to verify what shipped.
+
+- [x] Stage 1 — Mobile workspace drawer (Sidebar embedded in More sheet)
+- [x] Stage 5 — Recurring task controls (skip / detach / scoped delete)
+- [x] Stage 6 — Mobile month density (priority bars, count badge, day drawer intact)
+- [x] Stage 7a — Command palette (Ctrl/Cmd+K quick jump)
+- [x] Stage 7b — Saved task filters/views
+- [x] Stage 7c — Touch drag sorting (manual order)
+- [x] Stage 7d — Backup reminder
+
+
+### Completion notes
+
+- **Stage 1:** `Sidebar` gained an `embedded` mode and renders inside the mobile
+  More bottom sheet with full smart lists, views, categories/projects/places,
+  management actions, Settings and User manual. Selecting an entry closes the
+  sheet; category/project management opens the existing dialogs. A Quick jump
+  button sits at the top of the sheet.
+- **Stage 5:** Store actions `skipOccurrence`, `detachOccurrence` and
+  `deleteTaskWithScope` added. `TaskDetail` exposes Skip / Detach actions and a
+  scoped delete dialog for recurring tasks (this occurrence, this and future,
+  entire series). No schema bump required.
+- **Stage 6:** Mobile month cells now render compact priority-coloured bars
+  (max 3 + `+N`) with the existing count badge; desktop and mobile day/3-day/week
+  views keep text chips. Day drawer with inline task details remains intact.
+- **Stage 7a:** New `CommandPalette` component opened by `Ctrl/Cmd+K`, the topbar
+  palette button, or Quick jump in the mobile More sheet. Searches views,
+  projects, categories, places, open tasks and actions (new task, export backup,
+  manual) with keyboard navigation.
+- **Stage 7b:** `SavedView` added to settings (normalized in `normalizeSettings`
+  and included in sync/backup). Tasks view shows saved-view chips, save prompt,
+  apply, and delete. Search/sort/group/priority/done state persists.
+- **Stage 7c:** `moveTaskTo` store action reorders manual order. `TaskRow`
+  displays a drag handle when manual sort is active; pointer/touch listeners in
+  `TasksView` hit-test rows and move before/after with drop indicators.
+- **Stage 7d:** Settings Data card tracks `tasker-last-backup-at` in
+  localStorage, shows a 14-day backup reminder with Back up now, and both the
+  Settings export and palette export action update the timestamp.
+- **Verification:** `pnpm typecheck` and `pnpm build` pass; mobile and recurrence
+  flows were smoke-checked with a temporary browser profile (More drawer
+  navigation, palette jump, compact month bars, day drawer, saved view
+  persistence, drag handles, backup reminder/export, recurrence skip/detach).
+
+
+---
+
+## Follow-up — Calendar gesture navigation (2026-12-24)
+
+- [x] Calendar day grid supports drag/swipe gestures with live translate feedback:
+  - Horizontal drag/swipe moves to the previous/next period (adaptive to 1D, 3D,
+    Week, Month) with snap-back animation.
+  - Vertical swipe up zooms finer (`Month → Week → 3D → 1D`); swipe down zooms
+    out (`1D → 3D → Week → Month`).
+  - Taps still open the day drawer; drags suppress accidental cell clicks.
+  - Works with touch pointers and mouse drag. Toolbar buttons remain available.
+- Docs updated in `USER_MANUAL.md`; verified with typecheck, build, and browser
+  gesture smoke checks (period navigation, zoom in/out, tap-to-open drawer).
+
+
+### Follow-up — Calendar carousel refinement (2026-12-24)
+
+- Replaced the flat drag-then-switch transform with a real 3-pane carousel track
+  (previous / current / next period) inside `.calendar__viewport`.
+- Dragging horizontally now physically reveals the adjacent month/period; release
+  snaps to the chosen pane (220ms cubic-bezier) before committing the cursor, or
+  snaps back to the centre for small drags.
+- Panes include their own weekday headers and cells; inactive panes are
+  `aria-hidden`, unfocusable and pointer-events disabled.
+- Vertical swipe up/down still zooms between Month / Week / 3D / 1D; taps still
+  open the day drawer; drags suppress accidental clicks.
+- Verified with typecheck, build and browser checks of live drag transform,
+  snap-to-next/previous, snap-back on small drags, and tap-to-open drawer.
+
+
+### Follow-up — Full-fledged hardening pass (2026-12-24)
+
+- [x] ntfy reliability: token normalization (`Bearer ` stripped), 32-char `tk_` validation warning, token-change republish with same sequence ID, old server/topic cancellation, self-host guidance, unique test sequence IDs. Multi-device check: deterministic sequence IDs per task/date/slot make publishes idempotent upserts; each device keeps its own ledger and reconciles deletion/edit changes after sync.
+- [x] Delete undo / Trash: DB v6 `trash` store, store actions `restoreTrash/removeTrash/clearTrash`, trash snapshots for tasks/projects/categories, generalized undo pill in Celebration, Settings Trash UI with restore/delete/empty.
+- [x] Bulk task actions: Select mode in Tasks view with select-all, complete, priority, move project, reschedule, delete + undo.
+- [x] Recurrence series model: `RecurrenceSeriesTemplate` on tasks, normalized for old data, `updateOccurrence` vs series-propagating `updateTask`, edit-scope toggle in TaskDetail, next occurrences materialized from the series baseline.
+- [x] Sync observability: `SyncStatus` push/pull timestamps and conflict count, local sync event log, seen-device map, `getSyncPreview` queued-change preview, Settings Sync card preview/log/devices.
+- [x] Polish: configurable backup reminder interval, PWA shortcuts (`/?quickadd=1`, `/?view=calendar`), JSON import Merge vs Replace dialog using `mergeBackup` with progress union, saved views scoped by current list/project/category/place context.
+- Verification: `pnpm typecheck` and `pnpm build` pass; smoke-tested recurrence series/occurrence edit scope, undoable delete + restore, bulk select/delete, Trash/Settings UI, backup reminder, quick-add shortcut sheet.

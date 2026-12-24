@@ -3,16 +3,18 @@
  * desktop side panel — the content is identical, only the chrome differs.
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { FiX } from 'react-icons/fi';
 import type { Priority, Task } from '../domain/types';
 import { formatDate, formatTime, spanLength, addDays, todayISO } from '../domain/date';
 import { ConfirmDialog } from './ConfirmDialog';
+import { Dialog } from './Dialog';
 import { PromptDialog } from './PromptDialog';
 import { RecurrenceEditor } from './RecurrenceEditor';
 import { TaskTree } from './TaskTree';
 import { QuickAdd } from './QuickAdd';
 import { useTaskChildren, useTasker } from '../state/store';
+import { useCelebration } from './Celebration';
 
 interface TaskDetailProps {
   task: Task;
@@ -35,15 +37,25 @@ export function TaskDetail({ task, onClose, onOpenTask }: TaskDetailProps) {
     settings,
     tasks,
     updateTask,
-    deleteTask,
+    updateOccurrence,
+    deleteTaskWithScope,
+    restoreTrash,
     duplicateTask,
+    skipOccurrence,
+    detachOccurrence,
     descendantIds,
     addTag,
     removeTag,
   } = useTasker();
   const childrenMap = useTaskChildren();
+  const { offerUndo } = useCelebration();
   const [tagPromptOpen, setTagPromptOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [editScope, setEditScope] = useState<'series' | 'occurrence'>('series');
+
+  useEffect(() => {
+    setEditScope('series');
+  }, [task.id]);
 
   const children = childrenMap.get(task.id) ?? [];
   const parent = task.parentId ? tasks.find((item) => item.id === task.parentId) ?? null : null;
@@ -63,8 +75,24 @@ export function TaskDetail({ task, onClose, onOpenTask }: TaskDetailProps) {
     ? projects.find((project) => project.id === task.projectId)?.categoryId ?? null
     : null;
 
+  function deleteWithUndo(scope: 'occurrence' | 'future' | 'series') {
+    const label = task.title;
+    const trashId = deleteTaskWithScope(task.id, scope);
+    if (trashId) {
+      offerUndo(scope === 'series' ? 'Deleted series' : 'Deleted', `“${label}”`, () =>
+        restoreTrash(trashId),
+      );
+    }
+    setConfirmDelete(false);
+    onClose();
+  }
+
   function patch(changes: Partial<Task>) {
-    updateTask(task.id, changes);
+    if (task.recurrence && task.date && editScope === 'occurrence') {
+      updateOccurrence(task.id, changes);
+    } else {
+      updateTask(task.id, changes);
+    }
   }
 
   /** Projects grouped by category, for the hierarchical picker. */
@@ -353,7 +381,47 @@ export function TaskDetail({ task, onClose, onOpenTask }: TaskDetailProps) {
         </section>
       )}
 
+      {task.recurrence && task.date && (
+        <div className="detail__edit-scope">
+          <span className="field__label">When editing, apply changes to</span>
+          <div className="segmented" role="group" aria-label="Recurring edit scope">
+            <button
+              type="button"
+              className={`segmented__item${editScope === 'series' ? ' segmented__item--active' : ''}`}
+              aria-pressed={editScope === 'series'}
+              onClick={() => setEditScope('series')}
+            >
+              This and future
+            </button>
+            <button
+              type="button"
+              className={`segmented__item${editScope === 'occurrence' ? ' segmented__item--active' : ''}`}
+              aria-pressed={editScope === 'occurrence'}
+              onClick={() => setEditScope('occurrence')}
+            >
+              Only this occurrence
+            </button>
+          </div>
+        </div>
+      )}
+
       <RecurrenceEditor value={task.recurrence} dateISO={task.date} onChange={(rule) => patch({ recurrence: rule })} />
+
+      {task.recurrence && task.date && (
+        <div className="detail__recurrence-actions">
+          <button type="button" className="button" onClick={() => skipOccurrence(task.id)}>
+            Skip occurrence
+          </button>
+          <button type="button" className="button" onClick={() => detachOccurrence(task.id)}>
+            Detach from series
+          </button>
+          <p className="field__suffix">
+            Skip advances this occurrence without completing it; detach turns this one into a
+            standalone task. Use the scope switch above to edit only this occurrence or the whole
+            future series.
+          </p>
+        </div>
+      )}
 
       <section className="detail__subtasks detail__section">
         <header className="detail__section-header">
@@ -432,7 +500,51 @@ export function TaskDetail({ task, onClose, onOpenTask }: TaskDetailProps) {
         />
       )}
 
-      {confirmDelete && (
+      {confirmDelete && task.recurrence && task.date && (
+        <Dialog
+          title="Delete recurring task?"
+          onClose={() => setConfirmDelete(false)}
+          className="modal--confirm"
+          footer={
+            <button type="button" className="button" onClick={() => setConfirmDelete(false)}>
+              Cancel
+            </button>
+          }
+        >
+          <p>“{task.title}” repeats. Choose how much of the series to remove.</p>
+          <div className="dialog-menu">
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                deleteWithUndo('occurrence');
+              }}
+            >
+              This occurrence only
+            </button>
+            <button
+              type="button"
+              className="button"
+              onClick={() => {
+                deleteWithUndo('future');
+              }}
+            >
+              This and future occurrences
+            </button>
+            <button
+              type="button"
+              className="button button--danger"
+              onClick={() => {
+                deleteWithUndo('series');
+              }}
+            >
+              Entire series
+            </button>
+          </div>
+        </Dialog>
+      )}
+
+      {confirmDelete && !(task.recurrence && task.date) && (
         <ConfirmDialog
           title="Delete task?"
           message={
@@ -444,11 +556,7 @@ export function TaskDetail({ task, onClose, onOpenTask }: TaskDetailProps) {
           }
           confirmLabel="Delete task"
           danger
-          onConfirm={() => {
-            deleteTask(task.id);
-            setConfirmDelete(false);
-            onClose();
-          }}
+          onConfirm={() => deleteWithUndo('occurrence')}
           onCancel={() => setConfirmDelete(false)}
         />
       )}

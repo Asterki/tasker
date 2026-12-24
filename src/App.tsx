@@ -6,7 +6,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { FiCalendar, FiList, FiMap, FiPlus, FiSettings, FiX } from 'react-icons/fi';
+import { FiCalendar, FiCommand, FiInbox, FiList, FiMoreHorizontal, FiPlus, FiX } from 'react-icons/fi';
 import type { IconType } from 'react-icons';
 import { Sidebar } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
@@ -17,32 +17,29 @@ import { PromptDialog } from './components/PromptDialog';
 import { useFocusTrap, useModalEscape } from './components/modal';
 import { QuickAdd } from './components/QuickAdd';
 import { TaskDetail } from './components/TaskDetail';
-import { CelebrationProvider } from './components/Celebration';
+import { CelebrationProvider, useCelebration } from './components/Celebration';
+import { CommandPalette } from './components/CommandPalette';
 import { TasksView } from './views/TasksView';
 import { CalendarView } from './views/CalendarView';
 import { RoadmapView } from './views/RoadmapView';
 import { SettingsView } from './views/SettingsView';
 import { UserManual } from './docs/UserManual';
-import { INITIAL_SELECTION, type NavSelection, type ViewKey } from './state/navigation';
+import { INITIAL_SELECTION, type NavSelection } from './state/navigation';
 import { CATEGORY_COLORS, PROJECT_COLORS, useTasker } from './state/store';
 import { useMediaQuery } from './state/hooks';
 import type { Category, Project, Task } from './domain/types';
 
 type FocusTarget = 'quickadd' | 'search' | null;
 
-const TAB_LABELS: Record<ViewKey, string> = {
-  tasks: 'Tasks',
-  calendar: 'Calendar',
-  roadmap: 'Roadmap',
-  settings: 'More',
-};
+type MobileTab = 'tasks' | 'inbox' | 'calendar' | 'more';
 
-const TAB_ICONS: Record<ViewKey, IconType> = {
-  tasks: FiList,
-  calendar: FiCalendar,
-  roadmap: FiMap,
-  settings: FiSettings,
-};
+const MOBILE_TABS: { key: MobileTab; label: string; icon: IconType }[] = [
+  { key: 'tasks', label: 'Tasks', icon: FiList },
+  { key: 'inbox', label: 'Inbox', icon: FiInbox },
+  { key: 'calendar', label: 'Calendar', icon: FiCalendar },
+  { key: 'more', label: 'More', icon: FiMoreHorizontal },
+];
+
 
 const LANDING: NavSelection = INITIAL_SELECTION;
 
@@ -160,7 +157,8 @@ function ManualModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-export function App() {
+function AppShell() {
+  const { offerUndo } = useCelebration();
   const {
     ready,
     tasks,
@@ -170,6 +168,7 @@ export function App() {
     createCategory,
     updateCategory,
     deleteCategory,
+    restoreTrash,
     createProject,
     updateProject,
     deleteProject,
@@ -181,6 +180,8 @@ export function App() {
   const [manualOpen, setManualOpen] = useState(false);
   const [focusTarget, setFocusTarget] = useState<FocusTarget>(null);
   const [mobileCreateOpen, setMobileCreateOpen] = useState(false);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [dialog, setDialog] = useState<AppDialog | null>(null);
 
   const openTask = useMemo(
@@ -229,7 +230,46 @@ export function App() {
     setOpenTaskId(null);
   }, []);
 
+  useEffect(() => {
+    if (!ready) return;
+    const params = new URLSearchParams(window.location.search);
+    const quickadd = params.get('quickadd') === '1';
+    const view = params.get('view');
+    if (!quickadd && !view) return;
+    params.delete('quickadd');
+    params.delete('view');
+    const search = params.toString();
+    window.history.replaceState(
+      null,
+      '',
+      `${window.location.pathname}${search ? `?${search}` : ''}${window.location.hash}`,
+    );
+    if (quickadd) {
+      setSelection(LANDING);
+      if (isMobile) setMobileCreateOpen(true);
+      else requestFocus('quickadd');
+    } else if (view === 'calendar') {
+      setSelection({ ...LANDING, view: 'calendar' });
+    }
+  }, [ready, isMobile, requestFocus]);
+
   const onOpenTask = useCallback((task: Task) => setOpenTaskId(task.id), []);
+
+  const isMoreTabActive =
+    !(selection.view === 'calendar') &&
+    !(selection.view === 'tasks' && (selection.scope === 'scheduled' || selection.scope === 'inbox'));
+
+  function selectMobileTab(tab: MobileTab) {
+    if (tab === 'more') {
+      setMobileMoreOpen(true);
+      return;
+    }
+    setOpenTaskId(null);
+    if (tab === 'tasks') setSelection({ ...LANDING });
+    else if (tab === 'inbox') setSelection({ ...LANDING, scope: 'inbox' });
+    else setSelection({ ...LANDING, view: 'calendar' });
+  }
+
 
   // Desktop detail panel participates in the Escape stack so it closes only
   // when it is the top-most surface.
@@ -268,7 +308,7 @@ export function App() {
       if (event.metaKey || event.ctrlKey) {
         if (event.key.toLowerCase() === 'k') {
           event.preventDefault();
-          requestFocus('search');
+          setPaletteOpen(true);
         }
         return;
       }
@@ -353,7 +393,6 @@ export function App() {
   }
 
   return (
-    <CelebrationProvider>
       <div className={`app${isMobile ? ' app--mobile' : ' app--desktop'}`}>
         <a className="skip-link" href="#main">
           Skip to content
@@ -361,6 +400,7 @@ export function App() {
         <TopBar
           onFocusSearch={() => requestFocus('search')}
           onFocusQuickAdd={() => requestFocus('quickadd')}
+          onOpenPalette={() => setPaletteOpen(true)}
         />
 
         <div className="app__body">
@@ -390,7 +430,7 @@ export function App() {
                 autoFocusQuickAdd={!isMobile && selection.scope === 'scheduled'}
               />
             )}
-            {selection.view === 'calendar' && <CalendarView onOpenTask={onOpenTask} />}
+            {selection.view === 'calendar' && <CalendarView />}
             {selection.view === 'roadmap' && <RoadmapView onOpenTask={onOpenTask} />}
             {selection.view === 'settings' && <SettingsView onOpenManual={() => setManualOpen(true)} />}
           </main>
@@ -414,26 +454,92 @@ export function App() {
               <FiPlus aria-hidden="true" />
             </button>
 
-            <nav className="tabbar" aria-label="Views">
-              {(['tasks', 'calendar', 'roadmap', 'settings'] as ViewKey[]).map((key) => {
-                const Icon = TAB_ICONS[key];
+            <nav className="tabbar" aria-label="Primary navigation">
+              {MOBILE_TABS.map(({ key, label, icon: Icon }) => {
+                const active =
+                  key === 'tasks'
+                    ? selection.view === 'tasks' && selection.scope === 'scheduled'
+                    : key === 'inbox'
+                      ? selection.view === 'tasks' && selection.scope === 'inbox'
+                      : key === 'calendar'
+                        ? selection.view === 'calendar'
+                        : isMoreTabActive;
                 return (
                   <button
                     key={key}
                     type="button"
-                    className={`tabbar__item${selection.view === key ? ' tabbar__item--active' : ''}`}
-                    aria-current={selection.view === key ? 'page' : undefined}
-                    onClick={() => setSelection((prev) => ({ ...prev, view: key }))}
+                    className={`tabbar__item${active ? ' tabbar__item--active' : ''}`}
+                    aria-current={active ? 'page' : undefined}
+                    aria-haspopup={key === 'more' ? 'dialog' : undefined}
+                    aria-expanded={key === 'more' ? mobileMoreOpen : undefined}
+                    onClick={() => selectMobileTab(key)}
                   >
                     <span className="tabbar__icon" aria-hidden="true">
                       <Icon />
                     </span>
-                    {TAB_LABELS[key]}
+                    {label}
                   </button>
                 );
               })}
             </nav>
           </>
+        )}
+
+        {isMobile && (
+          <BottomSheet open={mobileMoreOpen} title="More" onClose={() => setMobileMoreOpen(false)}>
+            <button
+              type="button"
+              className="button more-sheet__jump"
+              onClick={() => {
+                setMobileMoreOpen(false);
+                setPaletteOpen(true);
+              }}
+            >
+              <FiCommand aria-hidden="true" /> Quick jump…
+            </button>
+            <Sidebar
+              embedded
+              selection={selection}
+              onSelect={(next) => {
+                setMobileMoreOpen(false);
+                setOpenTaskId(null);
+                setSelection(next);
+              }}
+              onCreateCategory={() => {
+                setMobileMoreOpen(false);
+                setDialog({ kind: 'category-create' });
+              }}
+              onCreateProject={(categoryId) => {
+                setMobileMoreOpen(false);
+                setDialog({ kind: 'project-create', categoryId });
+              }}
+              onCategoryMenu={(category) => {
+                setMobileMoreOpen(false);
+                setDialog({ kind: 'category-menu', category });
+              }}
+              onProjectMenu={(project) => {
+                setMobileMoreOpen(false);
+                setDialog({ kind: 'project-menu', project });
+              }}
+              onOpenManual={() => {
+                setMobileMoreOpen(false);
+                setManualOpen(true);
+              }}
+            />
+          </BottomSheet>
+        )}
+
+        {paletteOpen && (
+          <CommandPalette
+            onClose={() => setPaletteOpen(false)}
+            onNavigate={navigate}
+            onOpenTask={onOpenTask}
+            onOpenManual={() => setManualOpen(true)}
+            onNewTask={() => {
+              if (isMobile) setMobileCreateOpen(true);
+              else requestFocus('quickadd');
+            }}
+          />
         )}
 
         {isMobile && (
@@ -546,7 +652,11 @@ export function App() {
             confirmLabel="Delete category"
             danger
             onConfirm={() => {
-              deleteCategory(dialog.category.id);
+              const name = dialog.category.name;
+              const trashId = deleteCategory(dialog.category.id);
+              if (trashId) {
+                offerUndo('Deleted category', `“${name}”`, () => restoreTrash(trashId));
+              }
               setSelection(LANDING);
               setDialog(null);
             }}
@@ -665,7 +775,11 @@ export function App() {
             confirmLabel="Delete project"
             danger
             onConfirm={() => {
-              deleteProject(dialog.project.id);
+              const name = dialog.project.name;
+              const trashId = deleteProject(dialog.project.id);
+              if (trashId) {
+                offerUndo('Deleted project', `“${name}”`, () => restoreTrash(trashId));
+              }
               setSelection(LANDING);
               setDialog(null);
             }}
@@ -688,6 +802,14 @@ export function App() {
           </Dialog>
         )}
       </div>
+  );
+}
+
+
+export function App() {
+  return (
+    <CelebrationProvider>
+      <AppShell />
     </CelebrationProvider>
   );
 }

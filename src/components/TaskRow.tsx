@@ -6,8 +6,8 @@
  * nesting is discoverable without opening the detail panel.
  */
 
-import { useState, type MouseEvent } from 'react';
-import { FiCheck, FiChevronDown, FiChevronRight, FiFileText, FiFlag, FiPlus, FiRepeat } from 'react-icons/fi';
+import { useState, type MouseEvent, type PointerEvent } from 'react';
+import { FiCheck, FiChevronDown, FiChevronRight, FiFileText, FiFlag, FiMenu, FiPlus, FiRepeat } from 'react-icons/fi';
 import type { Priority, Task } from '../domain/types';
 import { formatTaskRange, formatTime, todayISO } from '../domain/date';
 import { describeRecurrence } from '../domain/recurrence';
@@ -28,6 +28,13 @@ interface TaskRowProps {
   onAddSubtask?: (id: string) => void;
   /** Marks a day inside a multi-day task that is not the first one. */
   continuation?: boolean;
+  /** Enables pointer-based manual reordering via a drag handle. */
+  onReorderStart?: (event: PointerEvent<HTMLButtonElement>) => void;
+  dragging?: boolean;
+  dropPosition?: 'before' | 'after' | null;
+  selectable?: boolean;
+  selected?: boolean;
+  onToggleSelect?: (id: string) => void;
 }
 
 const PRIORITY_LABEL: Record<Priority, string> = {
@@ -48,6 +55,12 @@ export function TaskRow({
   onToggleExpand,
   onAddSubtask,
   continuation = false,
+  onReorderStart,
+  dragging = false,
+  dropPosition = null,
+  selectable = false,
+  selected = false,
+  onToggleSelect,
 }: TaskRowProps) {
   const { toggleComplete, updateTask, settings } = useTasker();
   const { celebrate, announce } = useCelebration();
@@ -92,11 +105,40 @@ export function TaskRow({
     <li
       className={`task-row${task.completed ? ' task-row--done' : ''}${
         continuation ? ' task-row--continuation' : ''
-      }${pending ? ' task-row--clearing' : ''}`}
+      }${pending ? ' task-row--clearing' : ''}${dragging ? ' task-row--dragging' : ''}${
+        selected ? ' task-row--selected' : ''
+      }${
+        dropPosition === 'before' ? ' task-row--drop-before' : dropPosition === 'after' ? ' task-row--drop-after' : ''
+      }`}
       data-task-id={task.id}
       style={{ ['--depth' as string]: depth }}
     >
       <span className="task-row__indent" aria-hidden="true" />
+
+      {selectable && (
+        <button
+          type="button"
+          className={`select-box${selected ? ' select-box--on' : ''}`}
+          role="checkbox"
+          aria-checked={selected}
+          aria-label={selected ? `Deselect ${task.title}` : `Select ${task.title}`}
+          onClick={() => onToggleSelect?.(task.id)}
+        >
+          <FiCheck aria-hidden="true" />
+        </button>
+      )}
+
+      {onReorderStart && (
+        <button
+          type="button"
+          className="drag-handle"
+          onPointerDown={onReorderStart}
+          aria-label={`Reorder ${task.title}`}
+          title="Drag to reorder"
+        >
+          <FiMenu aria-hidden="true" />
+        </button>
+      )}
 
       <button
         type="button"
@@ -110,7 +152,11 @@ export function TaskRow({
         </span>
       </button>
 
-      <button type="button" className="task-row__main" onClick={() => onOpen(task)}>
+      <button
+        type="button"
+        className="task-row__main"
+        onClick={() => (selectable ? onToggleSelect?.(task.id) : onOpen(task))}
+      >
         <span className="task-row__title">{task.title}</span>
 
         <span className="task-row__meta">

@@ -6,13 +6,15 @@
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { Ref } from 'react';
-import type { Priority, Task } from '../domain/types';
+import type { PointerEvent as ReactPointerEvent, Ref } from 'react';
+import type { Priority, SavedView, Task } from '../domain/types';
 import { formatDate, relativeDayLabel, todayISO } from '../domain/date';
 import { useProjectMap, useTaskChildren, useTasker } from '../state/store';
+import { createId } from '../db/database';
 import { useDebouncedValue } from '../state/hooks';
 import { DEFAULT_FILTERS, FilterBar, type FilterState, type GroupKey } from '../components/FilterBar';
 import { PromptDialog } from '../components/PromptDialog';
+import { useCelebration } from '../components/Celebration';
 import { QuickAdd } from '../components/QuickAdd';
 import { TaskTree } from '../components/TaskTree';
 import type { TaskScope } from '../state/navigation';
@@ -95,12 +97,34 @@ export function TasksView({
   onFocusHandled,
   autoFocusQuickAdd,
 }: TasksViewProps) {
-  const { tasks, projects, categories, addTag } = useTasker();
+  const {
+    tasks,
+    projects,
+    categories,
+    settings,
+    updateSettings,
+    addTag,
+    moveTaskTo,
+    updateTask,
+    toggleComplete,
+    deleteTasks,
+    restoreTrash,
+  } = useTasker();
   const projectMap = useProjectMap();
   const childrenMap = useTaskChildren();
   const [filters, setFilters] = useState<FilterState>(DEFAULT_FILTERS);
   const [tagPromptOpen, setTagPromptOpen] = useState(false);
   const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [saveViewOpen, setSaveViewOpen] = useState(false);
+  const [selecting, setSelecting] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const { offerUndo } = useCelebration();
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dropTarget, setDropTarget] = useState<{ id: string; position: 'before' | 'after' } | null>(null);
+  const dragIdRef = useRef<string | null>(null);
+  const dropRef = useRef<{ id: string; position: 'before' | 'after' } | null>(null);
+  dragIdRef.current = dragId;
+  dropRef.current = dropTarget;
   const debouncedSearch = useDebouncedValue(filters.search, 200);
   const searchRef = useRef<HTMLInputElement>(null);
   const quickRef = useRef<HTMLInputElement>(null);
@@ -108,6 +132,8 @@ export function TasksView({
   // Reset per-project filters when the scope changes.
   useEffect(() => {
     setTagFilter(null);
+    setSelectedIds(new Set());
+    setSelecting(false);
   }, [projectId, scope, categoryId, place]);
 
   // The shell asks the view to focus a field after a shortcut or button press.
@@ -117,6 +143,57 @@ export function TasksView({
     target.current?.focus();
     onFocusHandled?.();
   }, [focusTarget, onFocusHandled]);
+
+  // Pointer-driven manual reordering (works with touch as well as mouse).
+  useEffect(() => {
+    if (!dragId) return;
+
+    function targetAt(event: PointerEvent) {
+      const node = document.elementFromPoint(event.clientX, event.clientY);
+      const row = node?.closest<HTMLElement>('[data-task-id]');
+      const id = row?.dataset.taskId;
+      if (!row || !id || id === dragIdRef.current) return null;
+      const rect = row.getBoundingClientRect();
+      const position = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+      return { id, position } as const;
+    }
+
+    function handleMove(event: PointerEvent) {
+      const next = targetAt(event);
+      setDropTarget((current) =>
+        current?.id === next?.id && current?.position === next?.position ? current : next,
+      );
+    }
+
+    function handleUp() {
+      const source = dragIdRef.current;
+      const target = dropRef.current;
+      if (source && target && source !== target.id) {
+        moveTaskTo(source, target.id, target.position);
+      }
+      dragIdRef.current = null;
+      dropRef.current = null;
+      setDragId(null);
+      setDropTarget(null);
+    }
+
+    window.addEventListener('pointermove', handleMove, { passive: true });
+    window.addEventListener('pointerup', handleUp);
+    window.addEventListener('pointercancel', handleUp);
+    return () => {
+      window.removeEventListener('pointermove', handleMove);
+      window.removeEventListener('pointerup', handleUp);
+      window.removeEventListener('pointercancel', handleUp);
+    };
+  }, [dragId, moveTaskTo]);
+
+  function startReorder(taskId: string, event: ReactPointerEvent<HTMLButtonElement>) {
+    event.preventDefault();
+    dragIdRef.current = taskId;
+    dropRef.current = null;
+    setDragId(taskId);
+    setDropTarget(null);
+  }
 
   const project = scope === 'project' ? projectMap.get(projectId ?? '') ?? null : null;
   const category = scope === 'category' && categoryId ? categories.find((c) => c.id === categoryId) : null;
@@ -184,6 +261,93 @@ export function TasksView({
 
   const defaultProjectId = scope === 'project' ? projectId ?? null : null;
 
+  function applySavedView(view: SavedView) {
+    setTagFilter(null);
+    setFilters({
+      search: view.search,
+      sort: view.sort,
+      groupBy: view.groupBy,
+      priority: view.priority,
+      showCompleted: view.showCompleted,
+    });
+  }
+
+  const viewScope =
+    scope === 'project'
+      ? `project:${projectId ?? ''}`
+      : scope === 'category'
+        ? `category:${categoryId ?? 'uncategorised'}`
+        : scope === 'place'
+          ? `place:${place ?? ''}`
+          : `list:${scope}`;
+
+  function saveCurrentView(name: string) {
+    const view: SavedView = {
+      id: createId('view'),
+      name,
+      scope: viewScope,
+      search: filters.search,
+      sort: filters.sort,
+      groupBy: filters.groupBy,
+      priority: filters.priority,
+      showCompleted: filters.showCompleted,
+    };
+    updateSettings({ savedViews: [...settings.savedViews, view] });
+  }
+
+  function removeSavedView(id: string) {
+    updateSettings({ savedViews: settings.savedViews.filter((view) => view.id !== id) });
+  }
+
+  const isViewActive = (view: SavedView) =>
+    view.search === filters.search &&
+    view.sort === filters.sort &&
+    view.groupBy === filters.groupBy &&
+    view.priority === filters.priority &&
+    view.showCompleted === filters.showCompleted;
+
+  function toggleSelect(id: string) {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  const selectedTasks = tasks.filter((task) => selectedIds.has(task.id));
+
+  function bulkComplete() {
+    for (const task of selectedTasks) {
+      if (!task.completed) toggleComplete(task.id);
+    }
+    setSelectedIds(new Set());
+  }
+
+  function bulkPriority(priority: Priority) {
+    for (const task of selectedTasks) updateTask(task.id, { priority });
+    setSelectedIds(new Set());
+  }
+
+  function bulkMove(projectIdValue: string | null) {
+    for (const task of selectedTasks) updateTask(task.id, { projectId: projectIdValue });
+    setSelectedIds(new Set());
+  }
+
+  function bulkReschedule(date: string) {
+    if (!date) return;
+    for (const task of selectedTasks) updateTask(task.id, { date, endDate: date });
+    setSelectedIds(new Set());
+  }
+
+  function bulkDelete() {
+    const count = selectedTasks.length;
+    if (count === 0) return;
+    const trashId = deleteTasks([...selectedIds]);
+    if (trashId) offerUndo('Deleted', `${count} task${count === 1 ? '' : 's'}`, () => restoreTrash(trashId));
+    setSelectedIds(new Set());
+  }
+
   return (
     <section className="view">
       <header className="view__header">
@@ -196,6 +360,18 @@ export function TasksView({
                 category ? ` · ${category.name}` : ''
               }`}
           </p>
+        </div>
+        <div className="view__actions">
+          <button
+            type="button"
+            className={`button${selecting ? ' button--active' : ''}`}
+            onClick={() => {
+              setSelecting((value) => !value);
+              setSelectedIds(new Set());
+            }}
+          >
+            {selecting ? 'Done' : 'Select'}
+          </button>
         </div>
       </header>
 
@@ -237,7 +413,110 @@ export function TasksView({
         </div>
       )}
 
+      <div className="saved-views">
+        {settings.savedViews
+          .filter((view) => view.scope === viewScope || view.scope === 'all')
+          .map((view) => {
+          const active = isViewActive(view);
+          return (
+            <span className="saved-view" key={view.id}>
+              <button
+                type="button"
+                className={`chip chip--toggle${active ? ' chip--on' : ''}`}
+                onClick={() => applySavedView(view)}
+                aria-pressed={active}
+              >
+                {view.name}
+              </button>
+              <button
+                type="button"
+                className="saved-view__remove"
+                onClick={() => removeSavedView(view.id)}
+                aria-label={`Delete saved view ${view.name}`}
+              >
+                ×
+              </button>
+            </span>
+          );
+        })}
+        <button type="button" className="link-button" onClick={() => setSaveViewOpen(true)}>
+          + Save view
+        </button>
+      </div>
+
       <FilterBar filters={filters} onChange={setFilters} resultCount={visible.length} inputRef={searchInputRef ?? searchRef} />
+
+      {selecting && (
+        <div className="bulk-bar" role="toolbar" aria-label="Bulk task actions">
+          <span className="bulk-bar__count">{selectedIds.size} selected</span>
+          <button
+            type="button"
+            className="link-button"
+            onClick={() =>
+              setSelectedIds(
+                selectedIds.size === visible.length
+                  ? new Set()
+                  : new Set(visible.map((task) => task.id)),
+              )
+            }
+          >
+            {selectedIds.size === visible.length ? 'Clear' : 'Select all'}
+          </button>
+          <button type="button" className="button" disabled={selectedIds.size === 0} onClick={bulkComplete}>
+            Complete
+          </button>
+          <select
+            className="input bulk-bar__select"
+            value=""
+            disabled={selectedIds.size === 0}
+            onChange={(event) => {
+              if (event.target.value) bulkPriority(Number(event.target.value) as Priority);
+            }}
+            aria-label="Set priority"
+          >
+            <option value="">Priority…</option>
+            {[1, 2, 3, 4].map((priority) => (
+              <option key={priority} value={priority}>
+                !{priority}
+              </option>
+            ))}
+          </select>
+          <select
+            className="input bulk-bar__select"
+            value="__placeholder"
+            disabled={selectedIds.size === 0}
+            onChange={(event) => {
+              const value = event.target.value;
+              if (value === '__placeholder') return;
+              bulkMove(value === '__inbox' ? null : value);
+            }}
+            aria-label="Move to project"
+          >
+            <option value="__placeholder">Move to…</option>
+            <option value="__inbox">Inbox (no project)</option>
+            {projects.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name}
+              </option>
+            ))}
+          </select>
+          <input
+            className="input bulk-bar__select"
+            type="date"
+            disabled={selectedIds.size === 0}
+            aria-label="Reschedule selected tasks"
+            onChange={(event) => bulkReschedule(event.target.value)}
+          />
+          <button
+            type="button"
+            className="button button--danger"
+            disabled={selectedIds.size === 0}
+            onClick={bulkDelete}
+          >
+            Delete
+          </button>
+        </div>
+      )}
 
       {visible.length === 0 ? (
         <div className="empty">
@@ -263,6 +542,17 @@ export function TasksView({
                 childrenMap={childrenMap}
                 onOpenTask={onOpenTask}
                 showProject={scope !== 'project'}
+                onReorderStart={
+                  filters.sort === 'manual' ? (task, event) => startReorder(task.id, event) : undefined
+                }
+                reorder={{
+                  draggingId: dragId,
+                  dropTargetId: dropTarget?.id ?? null,
+                  dropPosition: dropTarget?.position ?? null,
+                }}
+                selectable={selecting}
+                selectedIds={selectedIds}
+                onToggleSelect={toggleSelect}
               />
             </section>
           ))}
@@ -279,6 +569,20 @@ export function TasksView({
             setTagPromptOpen(false);
           }}
           onCancel={() => setTagPromptOpen(false)}
+        />
+      )}
+
+      {saveViewOpen && (
+        <PromptDialog
+          title="Save current view"
+          label="View name"
+          placeholder="Today urgent, Deep work…"
+          confirmLabel="Save view"
+          onSubmit={(name) => {
+            saveCurrentView(name);
+            setSaveViewOpen(false);
+          }}
+          onCancel={() => setSaveViewOpen(false)}
         />
       )}
     </section>

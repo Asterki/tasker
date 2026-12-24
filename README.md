@@ -20,15 +20,15 @@ encrypted changes in the background.
 | --- | --- |
 | Structure | Categories → projects → tasks → subtasks (nested to any depth) |
 | Capture | Inline natural-language parsing with live preview chips (`@place`, `!1`, `#Project`, `^Category`, `+tag`, dates, times, ranges, recurrence) and a trigger-driven autocomplete dropdown |
-| Views | Scheduled (all dated tasks grouped by day), Tasks (debounced filter, sort, group), Calendar (multi-day spans, month/week), Roadmap (lane timeline, week/day zoom) |
+| Views | Scheduled (all dated tasks grouped by day), Tasks (debounced filter, sort, group, scoped saved views, bulk actions, touch drag manual ordering), Calendar (multi-day spans, day/3-day/week/month carousel, compact mobile month bars, tap-a-day drawer with inline task details), Roadmap (lane timeline, week/day zoom), mobile More drawer with full workspace navigation, command palette (`⌘/Ctrl+K`) |
 | Metadata | Priority 1–4, places, start/end dates, start/end times, all-day vs. micro-scheduled timeframes |
-| Recurrence | Daily / weekly / monthly / yearly plus custom intervals, weekday picks, day-of-month, end date, occurrence cap |
+| Recurrence | Daily / weekly / monthly / yearly plus custom intervals, weekday picks, day-of-month, end date, occurrence cap, series template with occurrence-only overrides, skip occurrence, detach occurrence, scoped deletion |
 | Rewards | XP with a combo multiplier, levels, streaks, 12 achievements, daily milestones, and a 6-second Undo on every completion — synced across devices |
 | Feedback | Particle bursts at the checkbox, optional chime, haptic patterns, and toasts — all respecting `prefers-reduced-motion` |
-| Storage | IndexedDB, fully offline, JSON export / import / reset |
-| Sync | Optional end-to-end encrypted relay sync across devices (your own server), including XP, streaks and achievements |
-| Reminders | ntfy notifications with scheduled delivery, IANA timezone support, exact-time reminders, and 1–5 reminders/day for tasks that only have a date |
-| PWA | Installable, custom `sw.js`, offline-first caching |
+| Storage | IndexedDB, fully offline, JSON export / import (merge or replace) / reset, configurable backup reminder, undoable deletion with device-local Trash |
+| Sync | Optional end-to-end encrypted relay sync across devices (your own server), including XP, streaks and achievements, timeout push/pull telemetry, merge preview, conflict history and device list |
+| Reminders | ntfy notifications with scheduled delivery, IANA timezone support, exact-time reminders, 1–5 reminders/day for date-only tasks, token validation/normalization, and idempotent cross-device sequence IDs |
+| PWA | Installable, custom `sw.js`, offline-first caching, app-icon shortcuts for quick add and calendar |
 
 ---
 

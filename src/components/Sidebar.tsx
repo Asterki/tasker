@@ -34,6 +34,8 @@ interface SidebarProps {
   onCategoryMenu: (category: Category) => void;
   onProjectMenu: (project: Project) => void;
   onOpenManual: () => void;
+  /** Renders the rail inline inside the mobile More sheet. */
+  embedded?: boolean;
 }
 
 export function Sidebar({
@@ -44,6 +46,7 @@ export function Sidebar({
   onCategoryMenu,
   onProjectMenu,
   onOpenManual,
+  embedded = false,
 }: SidebarProps) {
   const { tasks, categories, projects, places } = useTasker();
   const today = todayISO();
@@ -142,7 +145,7 @@ export function Sidebar({
   }
 
   return (
-    <aside className="rail" aria-label="Primary navigation">
+    <aside className={`rail${embedded ? ' rail--embedded' : ''}`} aria-label="Primary navigation">
       <div className="rail__scroll">
       <nav className="rail__group">
         <span className="rail__heading">Smart lists</span>

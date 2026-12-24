@@ -13,6 +13,7 @@ import { computeReminders, notificationsConfigured, REMINDER_HORIZON_MS } from '
 import {
   cancelReminder,
   NtfyError,
+  normalizeNtfyToken,
   normalizeNtfyUrl,
   publishReminder,
   sendTestNotification,
@@ -196,7 +197,7 @@ async function reconcile(
   const target = {
     serverUrl: normalizeNtfyUrl(settings.notifications.serverUrl),
     topic: settings.notifications.topic.trim(),
-    token: settings.notifications.token.trim(),
+    token: normalizeNtfyToken(settings.notifications.token),
   };
 
   let failure: string | null = null;
@@ -231,10 +232,12 @@ async function reconcile(
   // Create or replace the remaining reminders.
   for (const reminder of desired) {
     const existing = existingById.get(reminder.id);
-    const sameTarget =
+    const sameEndpoint =
       existing !== undefined &&
       existing.serverUrl === target.serverUrl &&
       existing.topic === target.topic;
+    const sameTarget =
+      sameEndpoint && existing?.token === target.token;
 
     if (
       existing &&
@@ -246,8 +249,9 @@ async function reconcile(
     }
 
     // A topic or server change means the old scheduled message lives elsewhere;
-    // try to remove it before publishing the replacement.
-    if (existing && !sameTarget) {
+    // try to remove it before publishing the replacement. A token-only change
+    // keeps the same sequence id, so republishing replaces it in place.
+    if (existing && !sameEndpoint) {
       try {
         await cancelReminder(
           { serverUrl: existing.serverUrl, topic: existing.topic, token: existing.token },

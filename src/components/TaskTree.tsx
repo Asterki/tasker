@@ -5,7 +5,7 @@
  * that shows tasks gets identical nesting behaviour for free.
  */
 
-import { Fragment, useCallback, useState } from 'react';
+import { Fragment, useCallback, useState, type PointerEvent } from 'react';
 import type { Task } from '../domain/types';
 import { QuickAdd } from './QuickAdd';
 import { TaskRow } from './TaskRow';
@@ -17,6 +17,15 @@ interface TaskTreeProps {
   showProject?: boolean;
   /** Ids that start out expanded. */
   initiallyExpanded?: string[];
+  onReorderStart?: (task: Task, event: PointerEvent<HTMLButtonElement>) => void;
+  reorder?: {
+    draggingId: string | null;
+    dropTargetId: string | null;
+    dropPosition: 'before' | 'after' | null;
+  };
+  selectable?: boolean;
+  selectedIds?: Set<string>;
+  onToggleSelect?: (id: string) => void;
 }
 
 export function TaskTree({
@@ -25,6 +34,11 @@ export function TaskTree({
   onOpenTask,
   showProject = true,
   initiallyExpanded,
+  onReorderStart,
+  reorder,
+  selectable = false,
+  selectedIds,
+  onToggleSelect,
 }: TaskTreeProps) {
   const [expanded, setExpanded] = useState<Set<string>>(() => new Set(initiallyExpanded ?? []));
   const [composing, setComposing] = useState<string | null>(null);
@@ -60,6 +74,12 @@ export function TaskTree({
           expanded={isOpen}
           onToggleExpand={toggleExpand}
           onAddSubtask={openComposer}
+          onReorderStart={onReorderStart ? (event) => onReorderStart(task, event) : undefined}
+          dragging={reorder?.draggingId === task.id}
+          dropPosition={reorder?.dropTargetId === task.id ? reorder.dropPosition : null}
+          selectable={selectable}
+          selected={selectedIds?.has(task.id) ?? false}
+          onToggleSelect={onToggleSelect}
         />
 
         {composing === task.id && (

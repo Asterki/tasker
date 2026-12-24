@@ -21,9 +21,11 @@ import {
   clearAll,
   createId,
   db,
+  dbTrash,
   ensureUuids,
   loadSnapshot,
   normalizeSettings,
+  normalizeTask,
   resetUuidMigration,
 } from '../db/database';
 import type {
@@ -36,10 +38,22 @@ import type {
   Settings,
   Tag,
   Task,
+  TrashRecord,
 } from '../domain/types';
 import { DEFAULT_SETTINGS } from '../domain/types';
-import { isExhausted, nextOccurrence } from '../domain/recurrence';
-import { applyCompletion, revertCompletion, type CompletionOutcome, type CompletionUndo } from '../domain/progress';
+import {
+  isExhausted,
+  nextOccurrence,
+  pickSeriesPatch,
+  seriesTemplateFromTask,
+} from '../domain/recurrence';
+import {
+  applyCompletion,
+  mergeProgress,
+  revertCompletion,
+  type CompletionOutcome,
+  type CompletionUndo,
+} from '../domain/progress';
 import {
   disconnectSync,
   getSyncInfo,
@@ -87,23 +101,34 @@ interface TaskerContextValue {
 
   createTask: (input: NewTaskInput) => Promise<Task>;
   updateTask: (id: string, patch: Partial<Task>) => void;
-  deleteTask: (id: string) => void;
+  /** Edge case edit helper for one occurrence. */
+  updateOccurrence: (id: string, patch: Partial<Task>) => void;
+  deleteTask: (id: string) => string | null;
+  /** Deletes a set of tasks (with descendants) as one undoable trash entry. */
+  deleteTasks: (ids: string[]) => string | null;
   /** Returns what to celebrate, or null when a task was un-completed. */
   toggleComplete: (id: string) => CompletionOutcome | null;
   /** Reverses a completion (used by the toast's Undo action). */
   undoCompletion: (undo: CompletionUndo) => void;
   duplicateTask: (id: string) => void;
   reorderTask: (id: string, direction: -1 | 1) => void;
+  moveTaskTo: (id: string, targetId: string, position: 'before' | 'after') => void;
+  /** Advances a recurring task without completing it. */
+  skipOccurrence: (id: string) => void;
+  /** Turns this occurrence into a one-off task while the series continues. */
+  detachOccurrence: (id: string) => void;
+  /** Deletes a task or a recurring series with an explicit scope. */
+  deleteTaskWithScope: (id: string, scope: 'occurrence' | 'future' | 'series') => string | null;
   /** Ids of every descendant of a task, breadth-first. */
   descendantIds: (id: string) => string[];
 
   createCategory: (name: string, color?: string) => Category;
   updateCategory: (id: string, patch: Partial<Omit<Category, 'id'>>) => void;
-  deleteCategory: (id: string) => void;
+  deleteCategory: (id: string) => string | null;
 
   createProject: (name: string, options?: { color?: string; categoryId?: string | null }) => Project;
   updateProject: (id: string, patch: Partial<Omit<Project, 'id'>>) => void;
-  deleteProject: (id: string) => void;
+  deleteProject: (id: string) => string | null;
   addTag: (projectId: string, name: string, color?: string) => void;
   removeTag: (projectId: string, tagId: string) => void;
 
@@ -112,8 +137,14 @@ interface TaskerContextValue {
 
   updateSettings: (patch: Partial<Settings>) => void;
 
+  trash: TrashRecord[];
+  restoreTrash: (id: string) => void;
+  removeTrash: (id: string) => void;
+  clearTrash: () => void;
+
   buildBackup: () => BackupFile;
   restoreBackup: (backup: BackupFile) => Promise<void>;
+  mergeBackup: (backup: BackupFile) => Promise<{ added: number; updated: number; skipped: number }>;
   resetEverything: () => Promise<void>;
 }
 
@@ -164,6 +195,7 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [places, setPlaces] = useState<Place[]>([]);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  const [trash, setTrash] = useState<TrashRecord[]>([]);
 
   // Refs mirror state so callbacks can read the latest values without being
   // re-created (and without stale closures).
@@ -172,11 +204,13 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
   const projectsRef = useRef(projects);
   const placesRef = useRef(places);
   const settingsRef = useRef(settings);
+  const trashRef = useRef(trash);
   tasksRef.current = tasks;
   categoriesRef.current = categories;
   projectsRef.current = projects;
   placesRef.current = places;
   settingsRef.current = settings;
+  trashRef.current = trash;
 
   useEffect(() => {
     let cancelled = false;
@@ -187,6 +221,7 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
       setProjects(snapshot.projects);
       setPlaces(snapshot.places);
       setSettings(snapshot.settings);
+      setTrash(snapshot.trash ?? []);
     };
 
     const boot = async () => {
@@ -261,6 +296,78 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const pushTrash = useCallback((record: TrashRecord): string => {
+    setTrash((prev) => [record, ...prev].slice(0, 80));
+    void dbTrash.put(record);
+    return record.id;
+  }, []);
+
+  const removeTrash = useCallback((id: string) => {
+    setTrash((prev) => prev.filter((item) => item.id !== id));
+    void dbTrash.remove(id);
+  }, []);
+
+  const clearTrash = useCallback(() => {
+    setTrash([]);
+    void dbTrash.clear();
+  }, []);
+
+  const restoreTrash = useCallback((id: string) => {
+    const record = trashRef.current.find((item) => item.id === id);
+    if (!record) return;
+    const now = Date.now();
+    if (record.kind === 'tasks') {
+      const restored = record.payload.tasks.map((task) => ({ ...task, updatedAt: now }));
+      setTasks((prev) => {
+        const ids = new Set(restored.map((task) => task.id));
+        return [...prev.filter((task) => !ids.has(task.id)), ...restored];
+      });
+      void db.tasks.putMany(restored);
+    } else if (record.kind === 'project') {
+      const { project, tasks } = record.payload;
+      setProjects((prev) =>
+        prev.some((item) => item.id === project.id)
+          ? prev.map((item) => (item.id === project.id ? { ...item, ...project } : item))
+          : [...prev, project],
+      );
+      void db.projects.put(project);
+      const snapshot = new Map(tasks.map((task) => [task.id, task]));
+      setTasks((prev) => {
+        const touched = prev
+          .filter((task) => snapshot.has(task.id))
+          .map((task) => {
+            const original = snapshot.get(task.id)!;
+            return { ...task, projectId: original.projectId, tags: original.tags, updatedAt: now };
+          });
+        if (touched.length > 0) void db.tasks.putMany(touched);
+        const touchedMap = new Map(touched.map((task) => [task.id, task]));
+        return prev.map((task) => touchedMap.get(task.id) ?? task);
+      });
+    } else {
+      const { category, projects } = record.payload;
+      setCategories((prev) =>
+        prev.some((item) => item.id === category.id)
+          ? prev.map((item) => (item.id === category.id ? { ...item, ...category } : item))
+          : [...prev, category],
+      );
+      void db.categories.put(category);
+      const snapshot = new Map(projects.map((project) => [project.id, project]));
+      setProjects((prev) => {
+        const touched = prev
+          .filter((project) => snapshot.has(project.id))
+          .map((project) => ({
+            ...project,
+            categoryId: snapshot.get(project.id)!.categoryId,
+            updatedAt: now,
+          }));
+        if (touched.length > 0) void db.projects.putMany(touched);
+        const touchedMap = new Map(touched.map((project) => [project.id, project]));
+        return prev.map((project) => touchedMap.get(project.id) ?? project);
+      });
+    }
+    removeTrash(id);
+  }, [removeTrash]);
+
   /* ── Categories ─────────────────────────────────────────────────────────── */
 
   const createCategory = useCallback((name: string, color?: string): Category => {
@@ -285,12 +392,21 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const deleteCategory = useCallback((id: string) => {
-    setCategories((prev) => prev.filter((category) => category.id !== id));
+  const deleteCategory = useCallback((id: string): string | null => {
+    const category = categoriesRef.current.find((item) => item.id === id);
+    if (!category) return null;
+    const touched = projectsRef.current.filter((project) => project.categoryId === id);
+    const trashId = pushTrash({
+      id: createId('trash'),
+      kind: 'category',
+      label: category.name,
+      deletedAt: Date.now(),
+      payload: { category, projects: touched },
+    });
+    setCategories((prev) => prev.filter((item) => item.id !== id));
     void db.categories.remove(id);
     // Its projects survive and fall back to "Uncategorised".
     setProjects((prev) => {
-      const touched = prev.filter((project) => project.categoryId === id);
       const next = prev.map((project) =>
         project.categoryId === id ? { ...project, categoryId: null } : project,
       );
@@ -299,7 +415,8 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
         .forEach((project) => void db.projects.put(project));
       return next;
     });
-  }, []);
+    return trashId;
+  }, [pushTrash]);
 
   /* ── Projects ───────────────────────────────────────────────────────────── */
 
@@ -343,11 +460,20 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
-  const deleteProject = useCallback((id: string) => {
-    setProjects((prev) => prev.filter((project) => project.id !== id));
+  const deleteProject = useCallback((id: string): string | null => {
+    const project = projectsRef.current.find((item) => item.id === id);
+    if (!project) return null;
+    const touched = tasksRef.current.filter((task) => task.projectId === id);
+    const trashId = pushTrash({
+      id: createId('trash'),
+      kind: 'project',
+      label: project.name,
+      deletedAt: Date.now(),
+      payload: { project, tasks: touched },
+    });
+    setProjects((prev) => prev.filter((item) => item.id !== id));
     void db.projects.remove(id);
     setTasks((prev) => {
-      const touched = prev.filter((task) => task.projectId === id);
       const next = prev.map((task) =>
         task.projectId === id ? { ...task, projectId: null, tags: [] } : task,
       );
@@ -356,7 +482,8 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
         .forEach((task) => void db.tasks.put(task));
       return next;
     });
-  }, []);
+    return trashId;
+  }, [pushTrash]);
 
   const addTag = useCallback((projectId: string, name: string, color?: string) => {
     const trimmed = name.trim();
@@ -486,6 +613,7 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
         tags: input.tags ?? [],
         lane: input.lane ?? '',
         recurrence: input.recurrence ?? null,
+        seriesTemplate: null,
         reminder: true,
         completed: false,
         completedAt: null,
@@ -494,6 +622,7 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
         createdAt: now,
         updatedAt: now,
       };
+      if (task.recurrence) task.seriesTemplate = seriesTemplateFromTask(task);
 
       setTasks((prev) => [...prev, task]);
       await db.tasks.put(task);
@@ -506,19 +635,92 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
   const updateTask = useCallback(
     (id: string, patch: Partial<Task>) => {
       const subtree = patch.projectId !== undefined ? descendantIds(id) : [];
-      commitTasks((all) => withPatch(all, id, patch, subtree));
+      const seriesPatch = pickSeriesPatch(patch);
+      const hasSeriesPatch = Object.keys(seriesPatch).length > 0;
+      commitTasks((all) => {
+        const original = all.find((task) => task.id === id);
+        let next = withPatch(all, id, patch, subtree);
+        if (original && hasSeriesPatch && (original.recurrence || original.seriesTemplate)) {
+          const template = {
+            ...(original.seriesTemplate ?? seriesTemplateFromTask(original)),
+            ...seriesPatch,
+          };
+          const now = Date.now();
+          next = next.map((task) => {
+            if (task.id === id) return { ...task, seriesTemplate: template };
+            if (!task.completed && task.id !== id && task.seriesId === original.seriesId) {
+              return { ...task, ...seriesPatch, seriesTemplate: template, updatedAt: now };
+            }
+            return task;
+          });
+        }
+        return next;
+      });
+    },
+    [commitTasks, descendantIds],
+  );
+
+  const updateOccurrence = useCallback(
+    (id: string, patch: Partial<Task>) => {
+      const subtree = patch.projectId !== undefined ? descendantIds(id) : [];
+      commitTasks((all) => {
+        const original = all.find((task) => task.id === id);
+        const template = original
+          ? original.seriesTemplate ??
+            (original.recurrence ? seriesTemplateFromTask(original) : null)
+          : null;
+        return withPatch(all, id, patch, subtree).map((task) =>
+          task.id === id ? { ...task, seriesTemplate: template } : task,
+        );
+      });
     },
     [commitTasks, descendantIds],
   );
 
   const deleteTask = useCallback(
-    (id: string) => {
+    (id: string): string | null => {
+      const task = tasksRef.current.find((item) => item.id === id);
+      if (!task) return null;
       const ids = [id, ...descendantIds(id)];
-      const doomed = new Set(ids);
-      setTasks((prev) => prev.filter((task) => !doomed.has(task.id)));
+      const doomedIds = new Set(ids);
+      const doomedTasks = tasksRef.current.filter((item) => doomedIds.has(item.id));
+      const trashId = pushTrash({
+        id: createId('trash'),
+        kind: 'tasks',
+        label: task.title,
+        deletedAt: Date.now(),
+        payload: { tasks: doomedTasks },
+      });
+      setTasks((prev) => prev.filter((item) => !doomedIds.has(item.id)));
       void db.tasks.removeMany(ids);
+      return trashId;
     },
-    [descendantIds],
+    [descendantIds, pushTrash],
+  );
+
+  const deleteTasks = useCallback(
+    (ids: string[]): string | null => {
+      const all = tasksRef.current;
+      const doomed = new Set<string>();
+      for (const id of ids) {
+        if (!all.some((task) => task.id === id)) continue;
+        doomed.add(id);
+        for (const child of descendantIds(id)) doomed.add(child);
+      }
+      if (doomed.size === 0) return null;
+      const doomedTasks = all.filter((task) => doomed.has(task.id));
+      const trashId = pushTrash({
+        id: createId('trash'),
+        kind: 'tasks',
+        label: `${doomedTasks.length} task${doomedTasks.length === 1 ? '' : 's'}`,
+        deletedAt: Date.now(),
+        payload: { tasks: doomedTasks },
+      });
+      setTasks((prev) => prev.filter((task) => !doomed.has(task.id)));
+      void db.tasks.removeMany([...doomed]);
+      return trashId;
+    },
+    [descendantIds, pushTrash],
   );
 
   const duplicateTask = useCallback((id: string) => {
@@ -589,8 +791,10 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
           let next = withPatch(current, id, done, []);
           if (exhausted) return withMany(next, descendants, done);
 
+          const template = task.seriesTemplate ?? seriesTemplateFromTask(task);
           const occurrence: Task = {
             ...task,
+            ...template,
             id: createId('tsk'),
             date: nextDate,
             endDate: task.endDate ? shiftRange(task.date!, task.endDate, nextDate) : nextDate,
@@ -599,6 +803,7 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
             order: nextOrder(all),
             createdAt: now,
             updatedAt: now,
+            seriesTemplate: template,
           };
 
           // The checklist moves onto the fresh occurrence and resets.
@@ -655,6 +860,152 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
     });
   }, [commitTasks]);
 
+  const moveTaskTo = useCallback(
+    (id: string, targetId: string, position: 'before' | 'after') => {
+      if (id === targetId) return;
+      commitTasks((all) => {
+        const sorted = [...all].sort((a, b) => a.order - b.order);
+        const from = sorted.findIndex((task) => task.id === id);
+        if (from < 0 || !sorted.some((task) => task.id === targetId)) return all;
+        const [moved] = sorted.splice(from, 1);
+        let insertAt = sorted.findIndex((task) => task.id === targetId);
+        if (insertAt < 0) return all;
+        if (position === 'after') insertAt += 1;
+        sorted.splice(insertAt, 0, moved);
+        const orderMap = new Map(sorted.map((task, index) => [task.id, index + 1]));
+        const now = Date.now();
+        return all.map((task) => {
+          const order = orderMap.get(task.id) ?? task.order;
+          return order === task.order ? task : { ...task, order, updatedAt: now };
+        });
+      });
+    },
+    [commitTasks],
+  );
+
+  /** Builds the next occurrence of a recurring task without touching subtasks. */
+  function nextSeriesTask(all: Task[], task: Task): Task | null {
+    if (!task.recurrence || !task.date) return null;
+    const occurrences = all.filter((item) => item.seriesId === task.seriesId).length;
+    const nextDate = nextOccurrence(task.recurrence, task.date);
+    if (isExhausted(task.recurrence, nextDate, occurrences)) return null;
+    const now = Date.now();
+    const template = task.seriesTemplate ?? seriesTemplateFromTask(task);
+    return {
+      ...task,
+      ...template,
+      id: createId('tsk'),
+      parentId: null,
+      date: nextDate,
+      endDate: task.endDate ? shiftRange(task.date, task.endDate, nextDate) : nextDate,
+      completed: false,
+      completedAt: null,
+      order: nextOrder(all),
+      createdAt: now,
+      updatedAt: now,
+      seriesTemplate: template,
+    };
+  }
+
+  const skipOccurrence = useCallback(
+    (id: string) => {
+      const all = tasksRef.current;
+      const task = all.find((item) => item.id === id);
+      if (!task || !task.recurrence || !task.date) return;
+      const occurrences = all.filter((item) => item.seriesId === task.seriesId).length;
+      const nextDate = nextOccurrence(task.recurrence, task.date);
+      const exhausted = isExhausted(task.recurrence, nextDate, occurrences);
+      if (exhausted) {
+        deleteTask(id);
+        return;
+      }
+      commitTasks((current) =>
+        withPatch(
+          current,
+          id,
+          {
+            date: nextDate,
+            endDate: task.endDate ? shiftRange(task.date!, task.endDate, nextDate) : nextDate,
+          },
+          [],
+        ),
+      );
+    },
+    [commitTasks, deleteTask],
+  );
+
+  const detachOccurrence = useCallback(
+    (id: string) => {
+      const all = tasksRef.current;
+      const task = all.find((item) => item.id === id);
+      if (!task || !task.recurrence || !task.date) return;
+      const next = nextSeriesTask(all, task);
+      const now = Date.now();
+      const detached = {
+        ...task,
+        recurrence: null,
+        seriesTemplate: null,
+        seriesId: createId('ser'),
+        updatedAt: now,
+      };
+      setTasks((prev) => [
+        ...prev.map((item) => (item.id === id ? detached : item)),
+        ...(next ? [next] : []),
+      ]);
+      void db.tasks.put(detached);
+      if (next) void db.tasks.put(next);
+    },
+    [],
+  );
+
+  const deleteTaskWithScope = useCallback(
+    (id: string, scope: 'occurrence' | 'future' | 'series'): string | null => {
+      const all = tasksRef.current;
+      const task = all.find((item) => item.id === id);
+      if (!task) return null;
+      if (!task.recurrence) return deleteTask(id);
+      if (scope === 'occurrence') {
+        const next = nextSeriesTask(all, task);
+        const doomedIds = new Set([id, ...descendantIds(id)]);
+        const doomedTasks = all.filter((item) => doomedIds.has(item.id));
+        const trashId = pushTrash({
+          id: createId('trash'),
+          kind: 'tasks',
+          label: task.title,
+          deletedAt: Date.now(),
+          payload: { tasks: doomedTasks },
+        });
+        setTasks((prev) => [
+          ...prev.filter((item) => !doomedIds.has(item.id)),
+          ...(next ? [next] : []),
+        ]);
+        void db.tasks.removeMany([...doomedIds]);
+        if (next) void db.tasks.put(next);
+        return trashId;
+      }
+      const seriesIds = all
+        .filter((item) => item.seriesId === task.seriesId)
+        .filter((item) => (scope === 'series' ? true : !item.completed))
+        .map((item) => item.id);
+      const doomed = new Set(seriesIds);
+      for (const seriesId of seriesIds) {
+        for (const child of descendantIds(seriesId)) doomed.add(child);
+      }
+      const doomedTasks = all.filter((item) => doomed.has(item.id));
+      const trashId = pushTrash({
+        id: createId('trash'),
+        kind: 'tasks',
+        label: `${task.title} series`,
+        deletedAt: Date.now(),
+        payload: { tasks: doomedTasks },
+      });
+      setTasks((prev) => prev.filter((item) => !doomed.has(item.id)));
+      void db.tasks.removeMany([...doomed]);
+      return trashId;
+    },
+    [deleteTask, descendantIds, pushTrash],
+  );
+
   /* ── Data portability ───────────────────────────────────────────────────── */
 
   const buildBackup = useCallback(
@@ -703,7 +1054,118 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
     setPlaces(snapshot.places);
     setTasks(snapshot.tasks);
     setSettings(snapshot.settings);
+    setTrash(snapshot.trash ?? []);
   }, []);
+
+  const mergeBackup = useCallback(
+    async (backup: BackupFile): Promise<{ added: number; updated: number; skipped: number }> => {
+      if (!backup || backup.app !== 'tasker' || !Array.isArray(backup.tasks)) {
+        throw new Error('This file is not a Tasker backup.');
+      }
+      let added = 0;
+      let updated = 0;
+      let skipped = 0;
+
+      const currentCategories = new Map(categoriesRef.current.map((item) => [item.id, item]));
+      const newCategories: Category[] = [];
+      for (const category of backup.categories ?? []) {
+        if (!category?.id) continue;
+        if (currentCategories.has(category.id)) {
+          skipped += 1;
+        } else {
+          currentCategories.set(category.id, category);
+          newCategories.push(category);
+          added += 1;
+        }
+      }
+
+      const currentProjects = new Map(projectsRef.current.map((item) => [item.id, item]));
+      const newProjects: Project[] = [];
+      for (const project of backup.projects ?? []) {
+        if (!project?.id) continue;
+        if (currentProjects.has(project.id)) {
+          skipped += 1;
+        } else {
+          currentProjects.set(project.id, project);
+          newProjects.push(project);
+          added += 1;
+        }
+      }
+
+      const currentPlaces = new Map(placesRef.current.map((item) => [item.id, item]));
+      const newPlaces: Place[] = [];
+      for (const place of backup.places ?? []) {
+        if (!place?.id) continue;
+        if (currentPlaces.has(place.id)) {
+          skipped += 1;
+        } else {
+          currentPlaces.set(place.id, place);
+          newPlaces.push(place);
+          added += 1;
+        }
+      }
+
+      const currentTasks = new Map(tasksRef.current.map((item) => [item.id, item]));
+      const incomingTasks: Task[] = [];
+      const replaceTasks: Task[] = [];
+      for (const raw of backup.tasks) {
+        if (!raw?.id) continue;
+        const incoming = normalizeTask(raw);
+        const existing = currentTasks.get(incoming.id);
+        if (!existing) {
+          currentTasks.set(incoming.id, incoming);
+          incomingTasks.push(incoming);
+          added += 1;
+        } else if (incoming.updatedAt > existing.updatedAt) {
+          currentTasks.set(incoming.id, incoming);
+          replaceTasks.push(incoming);
+          updated += 1;
+        } else {
+          skipped += 1;
+        }
+      }
+
+      if (newCategories.length > 0) {
+        setCategories((prev) => [...prev, ...newCategories]);
+        await db.categories.putMany(newCategories);
+      }
+      if (newProjects.length > 0) {
+        setProjects((prev) => [...prev, ...newProjects]);
+        await db.projects.putMany(newProjects);
+      }
+      if (newPlaces.length > 0) {
+        setPlaces((prev) => [...prev, ...newPlaces]);
+        await db.places.putMany(newPlaces);
+      }
+      const toPut = [...incomingTasks, ...replaceTasks];
+      if (toPut.length > 0) {
+        setTasks((prev) => {
+          const map = new Map(prev.map((task) => [task.id, task]));
+          for (const task of toPut) map.set(task.id, task);
+          return [...map.values()];
+        });
+        await db.tasks.putMany(toPut);
+      }
+
+      const currentSettings = settingsRef.current;
+      const incomingSettings = normalizeSettings(backup.settings);
+      const mergedViews = [...currentSettings.savedViews];
+      const viewIds = new Set(mergedViews.map((view) => view.id));
+      for (const view of incomingSettings.savedViews) {
+        if (!viewIds.has(view.id)) mergedViews.push(view);
+      }
+      const merged = normalizeSettings({
+        ...currentSettings,
+        progress: mergeProgress(currentSettings.progress, incomingSettings.progress),
+        savedViews: mergedViews,
+      });
+      setSettings(merged);
+      await db.settings.put(merged);
+
+      return { added, updated, skipped };
+    },
+    [],
+  );
 
   const resetEverything = useCallback(async () => {
     await resetNotificationSchedule();
@@ -714,6 +1176,7 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
     setPlaces([]);
     setTasks([]);
     setSettings(normalizeSettings({}));
+    setTrash([]);
   }, []);
 
   const value = useMemo<TaskerContextValue>(
@@ -726,11 +1189,17 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
       settings,
       createTask,
       updateTask,
+      updateOccurrence,
       deleteTask,
+      deleteTasks,
       toggleComplete,
       undoCompletion,
       duplicateTask,
       reorderTask,
+      moveTaskTo,
+      skipOccurrence,
+      detachOccurrence,
+      deleteTaskWithScope,
       descendantIds,
       createCategory,
       updateCategory,
@@ -743,8 +1212,13 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
       ensurePlace,
       deletePlace,
       updateSettings,
+      trash,
+      restoreTrash,
+      removeTrash,
+      clearTrash,
       buildBackup,
       restoreBackup,
+      mergeBackup,
       resetEverything,
     }),
     [
@@ -756,11 +1230,17 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
       settings,
       createTask,
       updateTask,
+      updateOccurrence,
       deleteTask,
+      deleteTasks,
       toggleComplete,
       undoCompletion,
       duplicateTask,
       reorderTask,
+      moveTaskTo,
+      skipOccurrence,
+      detachOccurrence,
+      deleteTaskWithScope,
       descendantIds,
       createCategory,
       updateCategory,
@@ -773,8 +1253,13 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
       ensurePlace,
       deletePlace,
       updateSettings,
+      trash,
+      restoreTrash,
+      removeTrash,
+      clearTrash,
       buildBackup,
       restoreBackup,
+      mergeBackup,
       resetEverything,
     ],
   );

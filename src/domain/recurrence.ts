@@ -6,7 +6,7 @@
  * an end date and a maximum occurrence count.
  */
 
-import type { RecurrenceFreq, RecurrenceRule } from './types';
+import type { RecurrenceFreq, RecurrenceRule, RecurrenceSeriesTemplate, Task } from './types';
 import {
   addDays,
   addMonths,
@@ -122,4 +122,63 @@ export function describeRecurrence(rule: RecurrenceRule): string {
     case 'yearly':
       return interval === 1 ? 'Every year' : `${every} years`;
   }
+}
+
+
+/** Baseline fields that belong to the series rather than one occurrence. */
+export const SERIES_FIELDS = [
+  'title',
+  'notes',
+  'projectId',
+  'place',
+  'priority',
+  'time',
+  'endTime',
+  'allDay',
+  'tags',
+  'lane',
+  'recurrence',
+] as const;
+
+export function seriesTemplateFromTask(task: Task): RecurrenceSeriesTemplate {
+  return {
+    title: task.title,
+    notes: task.notes,
+    projectId: task.projectId,
+    place: task.place,
+    priority: task.priority,
+    time: task.time,
+    endTime: task.endTime,
+    allDay: task.allDay,
+    tags: [...task.tags],
+    lane: task.lane,
+    recurrence: task.recurrence
+      ? {
+          ...task.recurrence,
+          byWeekday: [...task.recurrence.byWeekday],
+          byMonthDay: [...task.recurrence.byMonthDay],
+        }
+      : null,
+  };
+}
+
+export function pickSeriesPatch(patch: Partial<Task>): Partial<RecurrenceSeriesTemplate> {
+  const out: Partial<RecurrenceSeriesTemplate> = {};
+  if ('title' in patch && patch.title !== undefined) out.title = patch.title;
+  if ('notes' in patch && patch.notes !== undefined) out.notes = patch.notes;
+  if ('projectId' in patch) out.projectId = patch.projectId ?? null;
+  if ('place' in patch) out.place = patch.place ?? null;
+  if ('priority' in patch && patch.priority !== undefined) out.priority = patch.priority;
+  if ('time' in patch) out.time = patch.time ?? null;
+  if ('endTime' in patch) out.endTime = patch.endTime ?? null;
+  if ('allDay' in patch && patch.allDay !== undefined) out.allDay = patch.allDay;
+  if ('tags' in patch) out.tags = [...(patch.tags ?? [])];
+  if ('lane' in patch && patch.lane !== undefined) out.lane = patch.lane;
+  if ('recurrence' in patch) {
+    const rule = patch.recurrence ?? null;
+    out.recurrence = rule
+      ? { ...rule, byWeekday: [...rule.byWeekday], byMonthDay: [...rule.byMonthDay] }
+      : null;
+  }
+  return out;
 }

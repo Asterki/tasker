@@ -18,15 +18,26 @@ import { CATEGORY_COLORS, useTasker } from '../state/store';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { Dialog } from '../components/Dialog';
 import { PromptDialog } from '../components/PromptDialog';
+import { useCelebration } from '../components/Celebration';
 import {
   connectSync,
   disconnectSync,
+  getSyncDevices,
   getSyncInfo,
+  getSyncLog,
+  getSyncPreview,
   getSyncStatus,
   subscribeSync,
   syncNow,
 } from '../sync/engine';
-import { NewSyncSpaceError, type SyncInfo, type SyncStatus } from '../sync/types';
+import {
+  NewSyncSpaceError,
+  type SyncDevice,
+  type SyncEvent,
+  type SyncInfo,
+  type SyncPreview,
+  type SyncStatus,
+} from '../sync/types';
 import {
   getNotificationStatus,
   subscribeNotifications,
@@ -35,7 +46,7 @@ import {
   type NotificationStatus,
 } from '../notifications/engine';
 import { allDaySlots } from '../notifications/schedule';
-import { isValidTopic, normalizeNtfyUrl } from '../notifications/ntfy';
+import { isValidTopic, normalizeNtfyToken, normalizeNtfyUrl, ntfyTokenWarning } from '../notifications/ntfy';
 
 interface SettingsViewProps {
   onOpenManual: () => void;
@@ -54,13 +65,27 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
     createCategory,
     updateCategory,
     deleteCategory,
+    restoreTrash,
+    removeTrash,
+    clearTrash,
+    trash,
     buildBackup,
     restoreBackup,
+    mergeBackup,
     resetEverything,
   } = useTasker();
 
+  const { offerUndo } = useCelebration();
   const [status, setStatus] = useState<Status>(null);
+  const [lastBackupAt, setLastBackupAt] = useState(() => {
+    try {
+      return Number(localStorage.getItem('tasker-last-backup-at')) || 0;
+    } catch {
+      return 0;
+    }
+  });
   const [busy, setBusy] = useState(false);
+  const [pendingImport, setPendingImport] = useState<BackupFile | null>(null);
   const statusRef = useRef<HTMLDivElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [categoryDialog, setCategoryDialog] = useState<
@@ -77,6 +102,9 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
 
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(getSyncStatus);
   const [syncInfo, setSyncInfo] = useState<SyncInfo | null>(null);
+  const [syncPreview, setSyncPreview] = useState<SyncPreview>({ pending: 0, items: [] });
+  const [syncLog, setSyncLog] = useState<SyncEvent[]>([]);
+  const [syncDevices, setSyncDevices] = useState<SyncDevice[]>([]);
   const [serverUrl, setServerUrl] = useState(
     import.meta.env.VITE_SYNC_URL ?? 'https://tasker-api.asterki.xyz',
   );
@@ -93,6 +121,12 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
     void getSyncInfo().then(setSyncInfo);
     return unsubscribe;
   }, []);
+
+  useEffect(() => {
+    void getSyncPreview().then(setSyncPreview);
+    setSyncLog(getSyncLog());
+    setSyncDevices(getSyncDevices());
+  }, [syncStatus.lastSyncAt, syncStatus.pending, syncInfo]);
 
   useEffect(() => subscribeNotifications(setNotifyStatus), []);
 
@@ -128,6 +162,7 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
   const notificationTargetValid =
     Boolean(normalizeNtfyUrl(settings.notifications.serverUrl)) &&
     isValidTopic(settings.notifications.topic);
+  const tokenWarning = ntfyTokenWarning(settings.notifications.token);
 
   function patchNotifications(partial: Partial<NotificationSettings>) {
     updateSettings({ notifications: { ...settings.notifications, ...partial } });
@@ -235,6 +270,11 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
   const history = useMemo(() => completionsByDay(tasks, 14), [tasks]);
   const peak = Math.max(1, ...history.map((day) => day.count));
   const plannedToday = tasks.filter((task) => !task.completed && task.date === todayISO() && task.parentId === null).length;
+  const backupScheduleDays = settings.backupReminderDays;
+  const backupAgeDays = lastBackupAt ? Math.floor((Date.now() - lastBackupAt) / 86_400_000) : null;
+  const backupStale =
+    backupScheduleDays > 0 &&
+    (lastBackupAt === 0 || (backupAgeDays !== null && backupAgeDays >= backupScheduleDays));
 
   function handleExport() {
     const backup = buildBackup();
@@ -245,6 +285,13 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
     anchor.download = `tasker-backup-${todayISO()}.json`;
     anchor.click();
     URL.revokeObjectURL(url);
+    const now = Date.now();
+    try {
+      localStorage.setItem('tasker-last-backup-at', String(now));
+    } catch {
+      /* storage can be unavailable in hardened browsers */
+    }
+    setLastBackupAt(now);
     setStatus({
       tone: 'ok',
       text: `Exported ${backup.tasks.length} tasks, ${backup.projects.length} projects and ${backup.categories.length} categories.`,
@@ -255,11 +302,32 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
     const file = event.target.files?.[0];
     event.target.value = '';
     if (!file) return;
-    setBusy(true);
     try {
       const parsed = JSON.parse(await file.text()) as BackupFile;
-      await restoreBackup(parsed);
-      setStatus({ tone: 'ok', text: `Restored ${parsed.tasks?.length ?? 0} tasks.` });
+      if (!parsed || parsed.app !== 'tasker' || !Array.isArray(parsed.tasks)) {
+        throw new Error('This file is not a Tasker backup.');
+      }
+      setPendingImport(parsed);
+    } catch (error) {
+      setStatus({ tone: 'error', text: `Import failed: ${(error as Error).message}` });
+    }
+  }
+
+  async function confirmImport(mode: 'replace' | 'merge') {
+    if (!pendingImport) return;
+    setBusy(true);
+    try {
+      if (mode === 'replace') {
+        await restoreBackup(pendingImport);
+        setStatus({ tone: 'ok', text: `Restored ${pendingImport.tasks.length} tasks (replaced local data).` });
+      } else {
+        const result = await mergeBackup(pendingImport);
+        setStatus({
+          tone: 'ok',
+          text: `Merged backup: ${result.added} added, ${result.updated} updated, ${result.skipped} skipped.`,
+        });
+      }
+      setPendingImport(null);
     } catch (error) {
       setStatus({ tone: 'error', text: `Import failed: ${(error as Error).message}` });
     } finally {
@@ -488,6 +556,31 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
             <strong>{places.length}</strong> places
           </span>
         </div>
+        <label className="field field--inline">
+          <span className="field__label">Backup reminder</span>
+          <select
+            className="input"
+            value={settings.backupReminderDays}
+            onChange={(event) => updateSettings({ backupReminderDays: Number(event.target.value) })}
+          >
+            <option value={0}>Off</option>
+            <option value={7}>Every 7 days</option>
+            <option value={14}>Every 14 days</option>
+            <option value={30}>Every 30 days</option>
+          </select>
+        </label>
+        {backupStale && (
+          <div className="backup-reminder" role="status">
+            <span>
+              {lastBackupAt
+                ? `Your last backup was ${backupAgeDays} day${backupAgeDays === 1 ? '' : 's'} ago. Export a fresh copy to keep your tasks safe.`
+                : 'You have not exported a backup yet. Save a JSON copy of your workspace.'}
+            </span>
+            <button type="button" className="button" onClick={handleExport}>
+              Back up now
+            </button>
+          </div>
+        )}
         <div className="card__actions">
           <button type="button" className="button button--primary" onClick={handleExport}>
             Export JSON
@@ -514,6 +607,48 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
       </div>
 
       <div className="card">
+        <h2 className="card__title">Trash</h2>
+        <p className="card__hint">
+          Deleted tasks, projects and categories stay here so you can restore them. Trash is
+          device-local.
+        </p>
+        {trash.length === 0 ? (
+          <p className="muted">Trash is empty.</p>
+        ) : (
+          <>
+            <div className="trash-list">
+              {trash.map((item) => (
+                <div className="trash-row" key={item.id}>
+                  <div className="trash-row__label">
+                    {item.label}
+                    <span className="trash-row__meta">
+                      {' '}
+                      · {item.kind} · {new Date(item.deletedAt).toLocaleDateString()}
+                    </span>
+                  </div>
+                  <button type="button" className="link-button" onClick={() => restoreTrash(item.id)}>
+                    Restore
+                  </button>
+                  <button
+                    type="button"
+                    className="link-button"
+                    onClick={() => removeTrash(item.id)}
+                  >
+                    Delete forever
+                  </button>
+                </div>
+              ))}
+            </div>
+            <div className="card__actions">
+              <button type="button" className="button button--danger" onClick={clearTrash}>
+                Empty trash
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className="card">
         <h2 className="card__title">Sync</h2>
         <p className="card__hint">
           Optional end-to-end encrypted sync through your own relay. Your passphrase never leaves
@@ -534,8 +669,24 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
                 <dd className="sync-fingerprint">{syncInfo.fingerprint}</dd>
               </div>
               <div>
+                <dt>This device</dt>
+                <dd className="sync-fingerprint">{syncInfo.deviceId}</dd>
+              </div>
+              <div>
                 <dt>Last sync</dt>
                 <dd>{syncInfo.lastSyncAt ? new Date(syncInfo.lastSyncAt).toLocaleString() : 'Not yet'}</dd>
+              </div>
+              <div>
+                <dt>Last push / pull</dt>
+                <dd>
+                  {syncStatus.lastPushedAt ? new Date(syncStatus.lastPushedAt).toLocaleTimeString() : '—'}
+                  {' / '}
+                  {syncStatus.lastPulledAt ? new Date(syncStatus.lastPulledAt).toLocaleTimeString() : '—'}
+                </dd>
+              </div>
+              <div>
+                <dt>Conflicts (kept local)</dt>
+                <dd>{syncStatus.conflicts}</dd>
               </div>
               <div>
                 <dt>Status</dt>
@@ -568,6 +719,45 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
                 Disconnect
               </button>
             </div>
+            <div className="sync-preview">
+              <span className="field__label">Merge preview — queued local changes ({syncPreview.pending})</span>
+              {syncPreview.items.length === 0 ? (
+                <p className="muted">Nothing queued; local and remote match.</p>
+              ) : (
+                <ul className="sync-preview__list">
+                  {syncPreview.items.map((item, index) => (
+                    <li key={`${item.entityType}-${index}`}>
+                      <span className="chip chip--ghost">{item.entityType}</span>{' '}
+                      {item.deleted ? 'Delete ' : ''}
+                      {item.label}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <details className="sync-log">
+              <summary>Sync activity &amp; conflict history</summary>
+              <p className="card__hint">
+                Devices seen: {syncDevices.length}
+                {syncDevices.length > 0
+                  ? ` · ${syncDevices
+                      .slice(0, 4)
+                      .map((device) => `${device.id} (${new Date(device.lastSeen).toLocaleTimeString()})`)
+                      .join(', ')}`
+                  : ''}
+              </p>
+              {syncLog.length === 0 ? (
+                <p className="muted">No sync activity recorded yet.</p>
+              ) : (
+                <ul className="sync-log__list">
+                  {syncLog.slice(0, 20).map((event, index) => (
+                    <li key={`${event.at}-${index}`} className={`sync-log__item sync-log__item--${event.kind}`}>
+                      <span>{new Date(event.at).toLocaleString()}</span> {event.text}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </details>
           </>
         ) : (
           <div className="sync-form">
@@ -717,13 +907,17 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
           <label className="field">
             <span className="field__label">Access token · optional</span>
             <input
-              className="input"
+              className={`input${tokenWarning ? ' input--warn' : ''}`}
               type="password"
               value={settings.notifications.token}
               onChange={(event) => patchNotifications({ token: event.target.value })}
+              onBlur={(event) =>
+                patchNotifications({ token: normalizeNtfyToken(event.target.value) })
+              }
               placeholder="tk_…"
               autoComplete="new-password"
             />
+            {tokenWarning && <span className="field__warning">{tokenWarning}</span>}
           </label>
         </div>
 
@@ -731,7 +925,10 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
           The topic works like a password. Use a long random topic, or self-host ntfy and require an
           access token. Reminders are armed two days ahead and refreshed whenever Tasker opens, so
           longer-range tasks need the app to be opened occasionally. The token is included in JSON
-          backups and encrypted sync.
+          backups and encrypted sync. Publishing directly to <code>ntfy.sh</code> from a browser is
+          blocked by ntfy.sh; use a self-hosted server for reminders.
+          Deterministic sequence IDs make multi-device scheduling idempotent — devices replace the
+          same scheduled message instead of creating duplicates.
         </p>
 
         <div className="notification-status">
@@ -878,11 +1075,56 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
           confirmLabel="Delete category"
           danger
           onConfirm={() => {
-            deleteCategory(categoryDialog.category.id);
+            const name = categoryDialog.category.name;
+            const trashId = deleteCategory(categoryDialog.category.id);
+            if (trashId) {
+              offerUndo('Deleted category', `“${name}”`, () => restoreTrash(trashId));
+            }
             setCategoryDialog(null);
           }}
           onCancel={() => setCategoryDialog(null)}
         />
+      )}
+
+      {pendingImport && (
+        <Dialog
+          title="Import backup"
+          onClose={() => setPendingImport(null)}
+          className="modal--confirm"
+          footer={
+            <>
+              <button type="button" className="button" onClick={() => setPendingImport(null)} disabled={busy}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="button"
+                onClick={() => void confirmImport('merge')}
+                disabled={busy}
+              >
+                Merge
+              </button>
+              <button
+                type="button"
+                className="button button--danger"
+                onClick={() => void confirmImport('replace')}
+                disabled={busy}
+              >
+                Replace all
+              </button>
+            </>
+          }
+        >
+          <p>
+            This backup contains {pendingImport.tasks.length} tasks, {pendingImport.projects?.length ?? 0}{' '}
+            projects, {pendingImport.categories?.length ?? 0} categories and {pendingImport.places?.length ?? 0}{' '}
+            places.
+          </p>
+          <p className="card__hint">
+            <strong>Merge</strong> adds missing items and keeps newer local edits; <strong>Replace all</strong>{' '}
+            overwrites everything on this device.
+          </p>
+        </Dialog>
       )}
 
       {confirmAction === 'disconnect' && (

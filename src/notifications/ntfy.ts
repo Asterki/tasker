@@ -40,6 +40,21 @@ export function isValidTopic(topic: string): boolean {
   return TOPIC_PATTERN.test((topic ?? '').trim());
 }
 
+/** Strips accidental whitespace and a pasted `Bearer ` prefix from a token. */
+export function normalizeNtfyToken(raw: string): string {
+  return (raw ?? '').trim().replace(/^bearer\s+/i, '').trim();
+}
+
+/** Non-blocking validation hint for the settings field. */
+export function ntfyTokenWarning(raw: string): string | null {
+  const token = normalizeNtfyToken(raw);
+  if (!token) return null;
+  if (!/^tk_[A-Za-z0-9]{29}$/.test(token)) {
+    return `Access tokens are 32 characters (tk_ + 29). This one is ${token.length} — check the copy/paste.`;
+  }
+  return null;
+}
+
 interface Target {
   serverUrl: string;
   topic: string;
@@ -50,7 +65,7 @@ function targetOf(settings: NotificationSettings): Target {
   return {
     serverUrl: normalizeNtfyUrl(settings.serverUrl),
     topic: settings.topic.trim(),
-    token: settings.token.trim(),
+    token: normalizeNtfyToken(settings.token),
   };
 }
 
@@ -148,7 +163,7 @@ export async function cancelReminder(
     `${serverUrl}/${encodeURIComponent(target.topic.trim())}/${encodeURIComponent(sequenceId)}`,
     {
       method: 'DELETE',
-      headers: target.token ? { authorization: `Bearer ${target.token}` } : undefined,
+      headers: target.token ? { authorization: `Bearer ${normalizeNtfyToken(target.token)}` } : undefined,
     },
   );
   if (response.status === 404) return;
@@ -173,7 +188,7 @@ export async function sendTestNotification(
       message: `ntfy is connected. Reminders use the ${timeZone} time zone.`,
       priority: 3,
       tags: ['white_check_mark'],
-      sequence_id: 'tasker-test',
+      sequence_id: `tasker-test-${Date.now()}`,
     }),
   });
   await ensureOk(response, 'Sending test notification');

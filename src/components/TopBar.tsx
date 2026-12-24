@@ -5,15 +5,16 @@
  * logo or window chrome — the workspace itself carries the identity.
  */
 
-import { FiPlus, FiSearch } from 'react-icons/fi';
+import { FiCommand, FiPlus, FiSearch } from 'react-icons/fi';
 import { ProgressHud } from './ProgressHud';
 
 interface TopBarProps {
   onFocusSearch: () => void;
   onFocusQuickAdd: () => void;
+  onOpenPalette: () => void;
 }
 
-export function TopBar({ onFocusSearch, onFocusQuickAdd }: TopBarProps) {
+export function TopBar({ onFocusSearch, onFocusQuickAdd, onOpenPalette }: TopBarProps) {
   return (
     <header className="topbar">
       <div className="topbar__left">
@@ -21,6 +22,16 @@ export function TopBar({ onFocusSearch, onFocusQuickAdd }: TopBarProps) {
           <FiSearch aria-hidden="true" />
           <span className="search-trigger__label">Search tasks</span>
           <kbd>/</kbd>
+        </button>
+        <button
+          type="button"
+          className="palette-trigger"
+          onClick={onOpenPalette}
+          aria-label="Open command palette"
+          title="Command palette (Ctrl/Cmd+K)"
+        >
+          <FiCommand aria-hidden="true" />
+          <kbd>K</kbd>
         </button>
       </div>
 

@@ -18,7 +18,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type { CompletionOutcome, CompletionUndo } from '../domain/progress';
+import type { CompletionOutcome } from '../domain/progress';
 import { useTasker } from '../state/store';
 
 type Tone = 'normal' | 'checklist' | 'level';
@@ -62,7 +62,9 @@ interface Toast {
 
 interface PendingUndo {
   id: number;
-  undo: CompletionUndo;
+  prefix: string;
+  label: string;
+  run: () => void;
 }
 
 interface CelebrationApi {
@@ -71,6 +73,8 @@ interface CelebrationApi {
   /** Post-commit rewards: levels, achievements, milestones and Undo. */
   announce: (outcome: CompletionOutcome, point?: Point) => void;
   notify: (toast: { icon?: string; title: string; subtitle?: string }) => void;
+  /** Shows the undo pill for any reversible action. */
+  offerUndo: (prefix: string, label: string, run: () => void, durationMs?: number) => void;
 }
 
 const CelebrationContext = createContext<CelebrationApi | null>(null);
@@ -198,14 +202,17 @@ export function CelebrationProvider({ children }: { children: ReactNode }) {
     [toast],
   );
 
-  const offerUndo = useCallback((undo: CompletionUndo) => {
-    if (undoTimer.current !== null) window.clearTimeout(undoTimer.current);
-    const entry: PendingUndo = { id: nextId(), undo };
-    setPending(entry);
-    undoTimer.current = window.setTimeout(() => {
-      setPending((current) => (current?.id === entry.id ? null : current));
-    }, 6000);
-  }, []);
+  const offerUndo = useCallback(
+    (prefix: string, label: string, run: () => void, durationMs = 6000) => {
+      if (undoTimer.current !== null) window.clearTimeout(undoTimer.current);
+      const entry: PendingUndo = { id: nextId(), prefix, label, run };
+      setPending(entry);
+      undoTimer.current = window.setTimeout(() => {
+        setPending((current) => (current?.id === entry.id ? null : current));
+      }, durationMs);
+    },
+    [],
+  );
 
   const announce = useCallback<CelebrationApi['announce']>(
     (outcome, point) => {
@@ -240,22 +247,25 @@ export function CelebrationProvider({ children }: { children: ReactNode }) {
         });
       }
 
-      if (outcome.undo) offerUndo(outcome.undo);
+      if (outcome.undo) {
+        const undo = outcome.undo;
+        offerUndo('Done', undo.label, () => undoCompletion(undo));
+      }
     },
-    [celebrate, offerUndo, settings.soundEnabled, toast],
+    [celebrate, offerUndo, settings.soundEnabled, toast, undoCompletion],
   );
 
   const handleUndo = useCallback(
     (entry: PendingUndo) => {
-      undoCompletion(entry.undo);
+      entry.run();
       if (undoTimer.current !== null) window.clearTimeout(undoTimer.current);
       setPending(null);
       if (settings.hapticsEnabled) haptic('normal');
     },
-    [settings.hapticsEnabled, undoCompletion],
+    [settings.hapticsEnabled],
   );
 
-  const value: CelebrationApi = { celebrate, announce, notify };
+  const value: CelebrationApi = { celebrate, announce, notify, offerUndo };
 
   return (
     <CelebrationContext.Provider value={value}>
@@ -304,7 +314,7 @@ export function CelebrationProvider({ children }: { children: ReactNode }) {
       {pending && (
         <div className="undo-pill" role="status">
           <span className="undo-pill__text">
-            Done: <strong>{pending.undo.label}</strong>
+            {pending.prefix}: <strong>{pending.label}</strong>
           </span>
           <button type="button" className="undo-pill__button" onClick={() => handleUndo(pending)}>
             Undo

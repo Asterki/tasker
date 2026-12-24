@@ -48,6 +48,8 @@ export function entityPayload(kind: EntityKind, value: unknown): unknown {
       soundEnabled: settings.soundEnabled,
       hapticsEnabled: settings.hapticsEnabled,
       timezone: settings.timezone,
+      savedViews: settings.savedViews,
+      backupReminderDays: settings.backupReminderDays,
       notifications: settings.notifications,
       progress: settings.progress,
     };

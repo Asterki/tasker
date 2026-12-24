@@ -61,6 +61,20 @@ export interface Place {
   createdAt: number;
 }
 
+export interface RecurrenceSeriesTemplate {
+  title: string;
+  notes: string;
+  projectId: string | null;
+  place: string | null;
+  priority: Priority;
+  time: string | null;
+  endTime: string | null;
+  allDay: boolean;
+  tags: string[];
+  lane: string;
+  recurrence: RecurrenceRule | null;
+}
+
 export interface Task {
   id: string;
   title: string;
@@ -95,6 +109,8 @@ export interface Task {
   /** Groups tasks into an execution sequence on the roadmap. */
   lane: string;
   recurrence: RecurrenceRule | null;
+  /** Baseline fields shared by this recurring series; occurrence-only edits leave it intact. */
+  seriesTemplate: RecurrenceSeriesTemplate | null;
 
   /** Whether this task should publish ntfy reminders. Dated tasks default to true. */
   reminder: boolean;
@@ -168,6 +184,18 @@ export interface NotificationSettings {
   allDayCount: number;
 }
 
+export interface SavedView {
+  id: string;
+  name: string;
+  /** 'all' or a scope key such as `project:<id>`. */
+  scope: string;
+  search: string;
+  sort: 'date' | 'priority' | 'created' | 'alpha' | 'manual';
+  groupBy: 'day' | 'project' | 'priority' | 'place' | 'lane' | 'none';
+  priority: Priority | 'all';
+  showCompleted: boolean;
+}
+
 export interface Settings {
   /** Single key/value bag persisted in IndexedDB. */
   theme: 'nordic-light' | 'nordic-dark';
@@ -180,6 +208,10 @@ export interface Settings {
   hapticsEnabled: boolean;
   /** IANA timezone used to turn task dates/times into absolute reminder instants. */
   timezone: string;
+  /** Saved task filter presets. */
+  savedViews: SavedView[];
+  /** Days between backup reminders; 0 disables the reminder. */
+  backupReminderDays: number;
   /** ntfy reminder delivery. */
   notifications: NotificationSettings;
 }
@@ -214,6 +246,8 @@ export const DEFAULT_SETTINGS: Settings = {
   soundEnabled: false,
   hapticsEnabled: true,
   timezone: 'UTC',
+  savedViews: [],
+  backupReminderDays: 14,
   notifications: { ...DEFAULT_NOTIFICATIONS },
 };
 
@@ -228,3 +262,27 @@ export interface BackupFile {
   tasks: Task[];
   settings: Settings;
 }
+
+
+export type TrashRecord =
+  | {
+      id: string;
+      kind: 'tasks';
+      label: string;
+      deletedAt: number;
+      payload: { tasks: Task[] };
+    }
+  | {
+      id: string;
+      kind: 'project';
+      label: string;
+      deletedAt: number;
+      payload: { project: Project; tasks: Task[] };
+    }
+  | {
+      id: string;
+      kind: 'category';
+      label: string;
+      deletedAt: number;
+      payload: { category: Category; projects: Project[] };
+    };

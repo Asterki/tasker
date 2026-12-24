@@ -71,9 +71,14 @@ combo and how many you have finished today. Click it for the full breakdown.
 
 ### Mobile
 
-The bottom tab bar holds **Tasks**, **Calendar**, **Roadmap** and **More**. A
-floating **+** sits in the thumb zone. Creating and editing happen in a **bottom
-sheet**: drag the handle down — or swipe the sheet away — to close it.
+The bottom tab bar holds **Tasks**, **Inbox**, **Calendar** and **More**. The
+**More** tab opens a drawer with the full workspace navigation: smart lists
+(Today, All tasks, Completed), Views (Calendar, Roadmap), every category,
+project and place with their management buttons, plus **Settings** and
+**User manual**. **Quick jump…** at the top of the drawer opens the command
+palette. A floating **+** sits in the thumb zone. Creating and editing happen
+in a **bottom sheet**: drag the handle down — or swipe the sheet away — to close
+it.
 
 ---
 
@@ -96,15 +101,31 @@ place, or a smart list). Use it to sort, filter and manipulate tasks.
 - **Debounced live filter** — typing narrows the list after a short pause.
 - **Group** — by date, project, priority, place or roadmap lane.
 - **Sort** — by due date, priority, creation date, alphabetically, or manual.
+- **Manual reorder** — in Manual sort, drag the handle on a row (works with
+  touch) to move a task before or after another row.
+- **Saved views** — **+ Save view** stores the current filter/sort/grouping as
+  a reusable chip. Click a chip to apply it or × to remove it.
 - **Priority flag** — click the flag on a row to cycle P1 → P2 → P3 → P4.
+- **Bulk actions** — click **Select** in the header, then tick tasks (or
+  **Select all**) to complete, change priority, move to a project, reschedule or
+  delete them together.
 - **Subtask expander** — rows with children show `2/3`; click it to nest them
   inline. The `＋` button on a row adds a subtask without opening anything.
 
 ### Calendar
 
-An interactive month/week grid. A **multi-day task appears on every day it
-spans**; continuation days are dashed and italic so the start is obvious. Select
-a day to inspect it; the day panel below offers a quick-add pre-dated to that day.
+An interactive day, 3-day, week or month grid, switched from the toolbar
+(`1D · 3D · Week · Month`). A **multi-day task appears on every day it spans**;
+continuation days are dashed and italic so the start is obvious. Columns stay
+equal width and task chips truncate with an ellipsis, so busy days show a
+bounded list plus `+N more` and a total count badge instead of widening the
+calendar. On narrow mobile screens the month grid uses compact priority-coloured
+bars (up to three per day plus `+N`) so cells stay readable. Drag or swipe the
+day grid sideways to slide the neighbouring period into view like a carousel
+(day, 3-day, week or month), and swipe up/down to zoom between `Month → Week →
+3D → 1D`. Select a day to open its drawer; tap any task inside to edit its
+details inline and use the back arrow to return to the day list. The drawer also
+offers a quick-add pre-dated to that day.
 
 ### Roadmap
 
@@ -223,7 +244,8 @@ skipped and only the XP label and toasts remain.
 | Keys | Action |
 | --- | --- |
 | `n` | Focus the quick-add field |
-| `/` or `⌘/Ctrl + K` | Focus the filter / search field |
+| `/` | Focus the filter / search field |
+| `⌘/Ctrl + K` | Open the command palette (jump to views, projects, tasks and actions) |
 | `1` | Scheduled view |
 | `2` | Calendar view |
 | `3` | Roadmap view |
@@ -235,6 +257,10 @@ skipped and only the XP label and toasts remain.
 Shortcuts are disabled while you are typing in a field and while a modal dialog,
 mobile bottom sheet, manual or the progress HUD is open. The desktop task detail
 panel is non-modal, so shortcuts stay active while it is open.
+
+When installed as a PWA, the app icon's shortcuts menu includes **Quick add
+task** (`/?quickadd=1`) and **Open calendar** (`/?view=calendar`) for faster
+capture from outside the app.
 
 ---
 
@@ -280,6 +306,19 @@ a day of month, an end date, and a maximum number of occurrences.
 Completing a recurring task archives the current occurrence and creates the next
 one, so your history stays intact.
 
+Recurring tasks also offer explicit series controls in the detail panel:
+
+- **Edit scope** — choose **This and future** to update the series template, or
+  **Only this occurrence** for a one-off override that future occurrences do not
+  inherit.
+- **Skip occurrence** advances to the next date without completing the task or
+  awarding progress.
+- **Detach from series** turns this occurrence into a standalone one-off task
+  while the next recurring occurrence starts a fresh checklist.
+- **Delete** asks whether to remove **this occurrence only**, **this and future
+  occurrences**, or the **entire series**. Deleting only this occurrence keeps
+  the series moving. Deleted tasks/series land in the Trash with an Undo pill.
+
 ---
 
 ## 10. Backup, restore and reset
@@ -289,13 +328,17 @@ Everything lives in **Settings → Data**.
 - **Export JSON** downloads a complete snapshot: categories, projects, tags,
   places, tasks (with subtasks and progress) and settings — including the ntfy
   topic and access token, so keep the file private.
-- **Import JSON** restores that snapshot. Import *replaces* the current state, so
-  export first if you are unsure.
+- **Import JSON** opens a choice: **Merge** adds missing items and keeps newer
+  local edits, while **Replace all** overwrites the current state.
 - **Reset app** erases all local data on this device. This cannot be undone.
   Sync is disconnected as part of the reset; the encrypted copy on the relay
   remains under the same passphrase.
 
 Keep the exported file somewhere safe — it is the only copy of your data.
+Choose a **Backup reminder** interval (Off, 7, 14 or 30 days) in the Data card;
+when due, a reminder with a **Back up now** shortcut appears. The last backup
+date is tracked per device. Deleted tasks, projects and categories remain in
+**Trash** until you restore them or empty it.
 
 ---
 
@@ -333,6 +376,11 @@ Once connected:
   unioned.
 
 Importing a JSON backup is blocked while sync is connected. Disconnect first.
+
+The Sync card shows this device's short ID, last push/pull times, conflict count,
+a **Merge preview** of queued local changes (what will be pushed), and an
+expandable **Sync activity & conflict history** with devices seen and recent
+events. Conflicts keep the local newer version and are recorded in the log.
 
 ---
 

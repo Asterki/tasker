@@ -6,7 +6,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { FiX } from 'react-icons/fi';
+import { FiArrowLeft, FiX } from 'react-icons/fi';
 import { useFocusTrap, useModalEscape } from './modal';
 
 interface BottomSheetProps {
@@ -17,12 +17,26 @@ interface BottomSheetProps {
   footer?: ReactNode;
   /** Optional accent colour for the title dot. */
   accent?: string;
+  /** Shows a back affordance before the title (used for drill-down screens). */
+  onBack?: () => void;
+  /** Bottom sheet on mobile, right-side drawer on desktop. */
+  variant?: 'bottom' | 'side';
 }
 
-export function BottomSheet({ open, title, onClose, children, footer, accent }: BottomSheetProps) {
+export function BottomSheet({
+  open,
+  title,
+  onClose,
+  children,
+  footer,
+  accent,
+  onBack,
+  variant = 'bottom',
+}: BottomSheetProps) {
   const sheetRef = useRef<HTMLDivElement>(null);
   const [dragY, setDragY] = useState(0);
   const dragState = useRef({ active: false, startY: 0, startTime: 0, lastY: 0 });
+  const isSide = variant === 'side';
 
   useModalEscape(open, onClose);
   useFocusTrap(open, sheetRef);
@@ -34,6 +48,7 @@ export function BottomSheet({ open, title, onClose, children, footer, accent }: 
   }, [open, reset]);
 
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (isSide) return;
     dragState.current = {
       active: true,
       startY: event.clientY,
@@ -44,14 +59,14 @@ export function BottomSheet({ open, title, onClose, children, footer, accent }: 
   };
 
   const onPointerMove = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (!dragState.current.active) return;
+    if (isSide || !dragState.current.active) return;
     const delta = event.clientY - dragState.current.startY;
     dragState.current.lastY = event.clientY;
     setDragY(Math.max(0, delta));
   };
 
   const onPointerUp = () => {
-    if (!dragState.current.active) return;
+    if (isSide || !dragState.current.active) return;
     const height = sheetRef.current?.offsetHeight ?? 400;
     const elapsed = Math.max(1, Date.now() - dragState.current.startTime);
     const velocity = (dragState.current.lastY - dragState.current.startY) / elapsed;
@@ -68,15 +83,25 @@ export function BottomSheet({ open, title, onClose, children, footer, accent }: 
   if (!open) return null;
 
   return (
-    <div className="sheet-backdrop" onClick={onClose} role="presentation">
+    <div
+      className={`sheet-backdrop${isSide ? ' sheet-backdrop--side' : ''}`}
+      onClick={onClose}
+      role="presentation"
+    >
       <div
         ref={sheetRef}
-        className="sheet"
+        className={`sheet${isSide ? ' sheet--side' : ''}`}
         tabIndex={-1}
-        style={{
-          transform: `translateY(${dragY}px)`,
-          transition: dragState.current.active ? 'none' : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
-        }}
+        style={
+          isSide
+            ? undefined
+            : {
+                transform: `translateY(${dragY}px)`,
+                transition: dragState.current.active
+                  ? 'none'
+                  : 'transform 220ms cubic-bezier(0.22, 1, 0.36, 1)',
+              }
+        }
         onClick={(event) => event.stopPropagation()}
         role="dialog"
         aria-modal="true"
@@ -91,9 +116,16 @@ export function BottomSheet({ open, title, onClose, children, footer, accent }: 
         >
           <span className="sheet-handle" aria-hidden="true" />
           <div className="sheet-header">
-            <span className="sheet-title">
-              {accent && <span className="dot" style={{ background: accent }} />}
-              {title}
+            <span className="sheet-header__lead">
+              {onBack && (
+                <button type="button" className="icon-button" onClick={onBack} aria-label="Back">
+                  <FiArrowLeft aria-hidden="true" />
+                </button>
+              )}
+              <span className="sheet-title">
+                {accent && <span className="dot" style={{ background: accent }} />}
+                {title}
+              </span>
             </span>
             <button type="button" className="icon-button" onClick={onClose} aria-label="Close panel">
               <FiX aria-hidden="true" />
