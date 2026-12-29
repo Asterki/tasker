@@ -106,15 +106,50 @@ pnpm build
 DB_PATH=/data/tasker.db CORS_ORIGINS=https://tasker.asterki.xyz node dist/index.js
 ```
 
-With Docker (the volume holds the SQLite file):
+With Docker, pull the published relay image (`linux/amd64` and `linux/arm64`):
+
+```bash
+docker run -d --name tasker-relay --restart unless-stopped \
+  -p 8787:8787 \
+  -v tasker-relay-data:/data \
+  -e CORS_ORIGINS=https://tasker.asterki.xyz \
+  ghcr.io/asterki/tasker-relay:latest
+```
+
+Pin a specific release with `:v1.1.0` instead of `:latest`. The volume holds
+the SQLite file at `/data/tasker.db`, and the image's healthcheck probes
+`GET /health`. The GHCR package must be public for anonymous pulls (GitHub →
+Packages → `tasker-relay` → Package settings → Change visibility → Public);
+for a private package run `docker login ghcr.io` first.
+
+Build the image locally instead:
 
 ```bash
 docker build -t tasker-relay ./server
-docker run -d --name tasker-relay -p 8787:8787 \
-  -v tasker-data:/data \
+docker run -d --name tasker-relay --restart unless-stopped -p 8787:8787 \
+  -v tasker-relay-data:/data \
   -e CORS_ORIGINS=https://tasker.asterki.xyz \
   tasker-relay
 ```
+
+#### Releases
+
+Releases are tag-driven:
+
+1. Bump `version` in `server/package.json` (and `package.json` to keep the app
+   version aligned) and commit the change.
+2. Tag and push:
+   ```bash
+   git tag v1.1.0
+   git push origin v1.1.0
+   ```
+3. GitHub Actions validates the tag against `server/package.json`, checks the
+   relay, pushes `ghcr.io/asterki/tasker-relay:v1.1.0` plus `:latest` (stable
+   tags only), and creates the GitHub Release with generated notes.
+4. `.drone.yml` mirrors the checks and also publishes the relay image on `v*`
+   tags. Configure Drone secrets `ghcr_username` (GitHub username) and
+   `ghcr_token` (a PAT with `write:packages`) if you use the Drone pipeline for
+   releases as well.
 
 Put it behind TLS, for example an nginx server block for
 `tasker-api.asterki.xyz` that proxies to `127.0.0.1:8787`. Then connect from
@@ -247,8 +282,11 @@ spaces need no migration.
 
 ```
 tasker/
+├── .drone.yml                 Drone CI checks + tag image publish
 ├── .github/
-│   └── workflows/ci.yml       CI: typecheck, smoke, build and server checks
+│   └── workflows/
+│       ├── ci.yml             CI: typecheck, smoke, build and server checks
+│       └── release.yml        Tag release: checks, GHCR image, GitHub Release
 ├── public/
 │   ├── sw.js                  custom service worker (offline caching)
 │   ├── manifest.webmanifest   PWA manifest
