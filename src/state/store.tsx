@@ -61,6 +61,7 @@ import {
   registerApplyHandler,
 } from '../sync/engine';
 import { requestNotificationSync, resetNotificationSchedule } from '../notifications/engine';
+import { requestFeedSync, resetFeedSchedule } from '../feed/engine';
 
 export const PROJECT_COLORS = [
   '#58a6ff', '#3fb950', '#d29922', '#f85149', '#bc8cff',
@@ -253,6 +254,7 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!ready) return;
     requestNotificationSync(settings, tasks, projects);
+    requestFeedSync(settings, tasks, projects);
   }, [ready, settings, tasks, projects]);
 
   /** Walks the subtask tree below `id`, breadth-first. */
@@ -1030,6 +1032,7 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
       throw new Error('Disconnect sync before restoring a backup.');
     }
     await resetNotificationSchedule();
+    await resetFeedSchedule();
     await clearAll();
 
     const restoredCategories = backup.categories ?? [];
@@ -1169,6 +1172,7 @@ export function TaskerProvider({ children }: { children: ReactNode }) {
 
   const resetEverything = useCallback(async () => {
     await resetNotificationSchedule();
+    await resetFeedSchedule();
     await disconnectSync();
     await clearAll();
     setCategories([]);

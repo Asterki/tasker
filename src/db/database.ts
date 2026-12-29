@@ -7,7 +7,7 @@
  * separate stores so domain records stay clean.
  */
 
-import type { Category, NotificationSettings, Place, Project, SavedView, Settings, Tag, Task, TrashRecord } from '../domain/types';
+import type { CalendarFeedSettings, Category, NotificationSettings, Place, Project, SavedView, Settings, Tag, Task, TrashRecord } from '../domain/types';
 import { DEFAULT_NOTIFICATIONS, DEFAULT_SETTINGS } from '../domain/types';
 import { deviceTimezone, isValidTimezone } from '../domain/date';
 import { seriesTemplateFromTask } from '../domain/recurrence';
@@ -284,6 +284,9 @@ export function normalizeSettings(stored: Partial<Settings> | null | undefined):
   const value = stored ?? {};
   const notifications = (value.notifications ?? {}) as Partial<NotificationSettings>;
   const allDayCount = Number(notifications.allDayCount);
+  const rawFeed = (value.calendarFeed ?? {}) as Partial<CalendarFeedSettings>;
+  const rawToken = typeof rawFeed.token === 'string' ? rawFeed.token.trim() : '';
+  const feedToken = /^[A-Za-z0-9_-]{20,64}$/.test(rawToken) ? rawToken : '';
 
   return {
     theme:
@@ -316,6 +319,10 @@ export function normalizeSettings(stored: Partial<Settings> | null | undefined):
       allDayCount: Number.isFinite(allDayCount)
         ? Math.min(5, Math.max(1, Math.round(allDayCount)))
         : DEFAULT_NOTIFICATIONS.allDayCount,
+    },
+    calendarFeed: {
+      enabled: Boolean(rawFeed.enabled) && feedToken.length > 0,
+      token: feedToken,
     },
   };
 }

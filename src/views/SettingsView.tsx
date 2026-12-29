@@ -3,8 +3,14 @@
  */
 
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
-import { FiBell, FiLock, FiTrendingUp } from 'react-icons/fi';
-import type { BackupFile, Category, NotificationSettings, Settings } from '../domain/types';
+import { FiBell, FiCalendar, FiLock, FiTrendingUp } from 'react-icons/fi';
+import type {
+  BackupFile,
+  CalendarFeedSettings,
+  Category,
+  NotificationSettings,
+  Settings,
+} from '../domain/types';
 import {
   deviceTimezone,
   formatDateShort,
@@ -47,6 +53,15 @@ import {
 } from '../notifications/engine';
 import { allDaySlots } from '../notifications/schedule';
 import { isValidTopic, normalizeNtfyToken, normalizeNtfyUrl, ntfyTokenWarning } from '../notifications/ntfy';
+import {
+  getFeedStatus,
+  newFeedToken,
+  resetFeedSchedule,
+  subscribeFeed,
+  syncFeedNow,
+  type FeedStatus,
+} from '../feed/engine';
+import { FEED_HORIZON_DAYS } from '../feed/ics';
 
 interface SettingsViewProps {
   onOpenManual: () => void;
@@ -111,10 +126,15 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
   const [passphrase, setPassphrase] = useState('');
   const [syncBusy, setSyncBusy] = useState(false);
   const [confirmCreate, setConfirmCreate] = useState(false);
-  const [confirmAction, setConfirmAction] = useState<'disconnect' | 'reset' | 'create' | null>(null);
+  const [confirmAction, setConfirmAction] = useState<
+    'disconnect' | 'reset' | 'create' | 'rotate-feed' | null
+  >(null);
 
   const [notifyStatus, setNotifyStatus] = useState<NotificationStatus>(getNotificationStatus);
   const [notifyBusy, setNotifyBusy] = useState(false);
+
+  const [feedStatus, setFeedStatus] = useState<FeedStatus>(getFeedStatus);
+  const [feedBusy, setFeedBusy] = useState(false);
 
   useEffect(() => {
     const unsubscribe = subscribeSync(setSyncStatus);
@@ -129,6 +149,7 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
   }, [syncStatus.lastSyncAt, syncStatus.pending, syncInfo]);
 
   useEffect(() => subscribeNotifications(setNotifyStatus), []);
+  useEffect(() => subscribeFeed(setFeedStatus), []);
 
   const timezones = useMemo(() => {
     const fallback = [
@@ -163,9 +184,57 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
     Boolean(normalizeNtfyUrl(settings.notifications.serverUrl)) &&
     isValidTopic(settings.notifications.topic);
   const tokenWarning = ntfyTokenWarning(settings.notifications.token);
+  const feedUrl =
+    syncInfo && settings.calendarFeed.token
+      ? `${syncInfo.serverUrl.replace(/\/+$/, '')}/feed/${settings.calendarFeed.token}.ics`
+      : '';
 
   function patchNotifications(partial: Partial<NotificationSettings>) {
     updateSettings({ notifications: { ...settings.notifications, ...partial } });
+  }
+
+  function patchFeed(partial: Partial<CalendarFeedSettings>) {
+    updateSettings({ calendarFeed: { ...settings.calendarFeed, ...partial } });
+  }
+
+  function handleToggleFeed(enabled: boolean) {
+    patchFeed({
+      enabled,
+      token: enabled ? settings.calendarFeed.token || newFeedToken() : settings.calendarFeed.token,
+    });
+  }
+
+  async function handlePublishFeed() {
+    setFeedBusy(true);
+    try {
+      await syncFeedNow(settings, tasks, projects, true);
+      const next = getFeedStatus();
+      setStatus(
+        next.error
+          ? { tone: 'error', text: next.error }
+          : { tone: 'ok', text: 'Calendar feed published to the relay.' },
+      );
+    } finally {
+      setFeedBusy(false);
+    }
+  }
+
+  async function handleCopyFeed(url: string) {
+    try {
+      await navigator.clipboard.writeText(url);
+      setStatus({ tone: 'ok', text: 'Calendar feed URL copied.' });
+    } catch {
+      setStatus({ tone: 'error', text: 'Could not copy — select the feed URL and copy it manually.' });
+    }
+  }
+
+  function handleRotateFeed() {
+    patchFeed({ enabled: true, token: newFeedToken() });
+    setConfirmAction(null);
+    setStatus({
+      tone: 'ok',
+      text: 'Calendar feed URL rotated. Update the subscription in your calendar app.',
+    });
   }
 
   async function handleTestNotification() {
@@ -243,6 +312,10 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
   const handleDisconnect = async () => {
     setSyncBusy(true);
     try {
+      await resetFeedSchedule();
+      if (settings.calendarFeed.enabled) {
+        updateSettings({ calendarFeed: { ...settings.calendarFeed, enabled: false } });
+      }
       await disconnectSync();
       setSyncInfo(null);
       setConfirmCreate(false);
@@ -974,6 +1047,104 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
       </div>
 
       <div className="card">
+        <h2 className="card__title">
+          <FiCalendar aria-hidden="true" /> Calendar feed
+        </h2>
+        <p className="card__hint">
+          Subscribe to your open tasks as an iCal calendar in Google Calendar, Apple Calendar or
+          another app. The feed includes dated open tasks and expands repeating tasks{' '}
+          {FEED_HORIZON_DAYS} days ahead; completed tasks are hidden. It is published through your
+          Sync relay while Tasker is open, so Sync must be connected.
+        </p>
+        {!syncInfo && (
+          <p className="card__hint">Connect Sync above to enable the calendar feed.</p>
+        )}
+        <div className="card__row">
+          <label className="switch switch--boxed">
+            <input
+              type="checkbox"
+              checked={settings.calendarFeed.enabled}
+              disabled={!syncInfo || feedBusy}
+              onChange={(event) => handleToggleFeed(event.target.checked)}
+            />
+            <span>Enable calendar feed</span>
+          </label>
+        </div>
+
+        {settings.calendarFeed.enabled && feedUrl && (
+          <>
+            <label className="field">
+              <span className="field__label">Feed URL</span>
+              <div className="field__row">
+                <input
+                  className="input"
+                  value={feedUrl}
+                  readOnly
+                  onFocus={(event) => event.currentTarget.select()}
+                />
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => void handleCopyFeed(feedUrl)}
+                >
+                  Copy
+                </button>
+              </div>
+              <span className="notification-hint">
+                Google Calendar: Settings → Add calendar → From URL. Apple Calendar: File → New
+                Calendar Subscription. Anyone with this URL can read your task titles — treat it
+                like a password and rotate it if it leaks.
+              </span>
+            </label>
+
+            <div className="notification-status">
+              <span>
+                {feedStatus.state === 'publishing'
+                  ? 'Publishing calendar feed…'
+                  : feedStatus.state === 'error'
+                    ? 'Calendar feed needs attention'
+                    : feedStatus.publishedAt > 0
+                      ? 'Calendar feed published'
+                      : 'Calendar feed is ready to publish'}
+              </span>
+              {feedStatus.publishedAt > 0 && (
+                <span className="muted">
+                  Published {new Date(feedStatus.publishedAt).toLocaleTimeString()}
+                </span>
+              )}
+            </div>
+            {feedStatus.error && <p className="notification-error">{feedStatus.error}</p>}
+
+            <div className="card__actions">
+              <button
+                type="button"
+                className="button button--primary"
+                onClick={() => void handlePublishFeed()}
+                disabled={feedBusy || !syncInfo}
+              >
+                Publish now
+              </button>
+              <button
+                type="button"
+                className="button"
+                onClick={() => setConfirmAction('rotate-feed')}
+                disabled={feedBusy}
+              >
+                Rotate URL
+              </button>
+            </div>
+            <p className="card__hint">
+              Turning the feed off removes it from the relay; turning it back on reuses the same URL.
+              Rotating URL invalidates the old one — update your calendar subscription.
+            </p>
+          </>
+        )}
+        {!settings.calendarFeed.enabled && feedStatus.error && (
+          <p className="notification-error">{feedStatus.error}</p>
+        )}
+      </div>
+
+      <div className="card">
         <h2 className="card__title">About</h2>
         <dl className="about">
           <div>
@@ -1155,6 +1326,16 @@ export function SettingsView({ onOpenManual }: SettingsViewProps) {
           confirmLabel="Create new space"
           busy={syncBusy}
           onConfirm={() => void handleConnect(true)}
+          onCancel={() => setConfirmAction(null)}
+        />
+      )}
+      {confirmAction === 'rotate-feed' && (
+        <ConfirmDialog
+          title="Rotate calendar feed URL?"
+          message="The old feed URL stops working and any calendar subscribed to it will stop updating until you add the new URL."
+          confirmLabel="Rotate URL"
+          danger
+          onConfirm={handleRotateFeed}
           onCancel={() => setConfirmAction(null)}
         />
       )}

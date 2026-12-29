@@ -51,6 +51,7 @@ export function entityPayload(kind: EntityKind, value: unknown): unknown {
       savedViews: settings.savedViews,
       backupReminderDays: settings.backupReminderDays,
       notifications: settings.notifications,
+      calendarFeed: settings.calendarFeed,
       progress: settings.progress,
     };
   }

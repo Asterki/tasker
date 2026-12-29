@@ -327,7 +327,8 @@ Everything lives in **Settings → Data**.
 
 - **Export JSON** downloads a complete snapshot: categories, projects, tags,
   places, tasks (with subtasks and progress) and settings — including the ntfy
-  topic and access token, so keep the file private.
+  topic and access token and the calendar feed URL token, so keep the file
+  private.
 - **Import JSON** opens a choice: **Merge** adds missing items and keeps newer
   local edits, while **Replace all** overwrites the current state.
 - **Reset app** erases all local data on this device. This cannot be undone.
@@ -436,7 +437,53 @@ present in JSON exports — store backups accordingly.
 
 ---
 
-## 13. Offline behaviour
+## 13. Calendar feed (iCal)
+
+Tasker can publish your tasks as an iCal feed hosted by your sync relay so that
+Google Calendar, Apple Calendar and other calendar apps can subscribe to a URL.
+
+### Setup
+
+1. Connect **Settings → Sync** first. The calendar feed reuses your relay URL
+   and sync key, so it requires an active sync connection.
+2. Open **Settings → Calendar feed** and turn on **Enable calendar feed**.
+3. Copy the **Feed URL** and add it to your calendar app:
+   - **Google Calendar:** Settings → Add calendar → From URL.
+   - **Apple Calendar:** File → New Calendar Subscription (paste the URL).
+4. Press **Publish now** to upload the first snapshot; the card shows when it
+   was last published.
+
+### What appears in the calendar
+
+- Open tasks with a date; completed tasks are hidden, and undated tasks are
+  skipped.
+- All-day tasks appear as all-day events; timed tasks use the **Time zone** from
+  Settings → Notifications. Multi-day tasks span their full range.
+- Repeating tasks show their current open occurrence and expand future
+  occurrences up to 60 days ahead, respecting the recurrence end date and
+  occurrence count.
+- Each task has a stable event ID, so edits replace the event in your calendar
+  instead of creating duplicates. No calendar alarms are attached — ntfy keeps
+  handling reminders.
+
+### Refreshing and privacy
+
+Tasker rebuilds and uploads the feed whenever tasks, projects or settings
+change while the app is open, plus on focus, reconnect and hourly. If you edit
+while Tasker is closed, the feed updates the next time you open Tasker. Calendar
+apps then pull subscribed URLs on their own schedule, so changes may take hours
+to show up.
+
+The feed is stored and served in plaintext on the relay, and anyone with the
+feed URL can read your task titles. Treat the URL like a password, keep JSON
+backups private, and use **Rotate URL** if it leaks (the old URL stops working
+immediately; add the new URL to your calendar app). Turning the feed off removes
+it from the relay while keeping the token so re-enabling restores the same URL.
+Disconnecting Sync or resetting the app also revokes the feed.
+
+---
+
+## 14. Offline behaviour
 
 - The app shell is cached by `sw.js`, so Tasker opens with no network.
 - All reads and writes go to IndexedDB and work offline.
@@ -450,7 +497,7 @@ its own window and works fully offline.
 
 ---
 
-## 14. Troubleshooting
+## 15. Troubleshooting
 
 | Symptom | Fix |
 | --- | --- |
@@ -465,4 +512,7 @@ its own window and works fully offline.
 | ntfy test fails with a network error | Check the server URL, TLS certificate and CORS (`allow-origin`) on a self-hosted server. |
 | No reminder arrives | Confirm the ntfy app is subscribed to the same topic, and open Tasker once to arm the two-day schedule. |
 | Reminder arrives at the wrong time | Check **Settings → Notifications → Time zone**; it is independent of the device clock setting. |
+| Calendar feed card says Sync is required | Connect Sync first; the feed is published through your relay with your sync key. |
+| Calendar subscription shows no changes yet | Open Tasker so the snapshot publishes, press **Publish now**, and wait for the calendar app to refresh its URL. |
+| Old feed URL stopped working | The feed was rotated, disabled, or sync was disconnected. Copy the current URL from **Settings → Calendar feed** and subscribe again. |
 | Lost data | Import your most recent JSON export. |

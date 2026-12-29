@@ -28,6 +28,7 @@ encrypted changes in the background.
 | Storage | IndexedDB, fully offline, JSON export / import (merge or replace) / reset, configurable backup reminder, undoable deletion with device-local Trash |
 | Sync | Optional end-to-end encrypted relay sync across devices (your own server), including XP, streaks and achievements, timeout push/pull telemetry, merge preview, conflict history and device list |
 | Reminders | ntfy notifications with scheduled delivery, IANA timezone support, exact-time reminders, 1–5 reminders/day for date-only tasks, token validation/normalization, and idempotent cross-device sequence IDs |
+| Calendar feed | Subscribable iCal feed hosted by the sync relay: open dated tasks, all-day/timed events, recurring tasks expanded 60 days ahead, copy/rotate URL, publish status |
 | PWA | Installable, custom `sw.js`, offline-first caching, app-icon shortcuts for quick add and calendar |
 
 ---
@@ -207,6 +208,39 @@ The ntfy server sees task titles and times in plaintext. Self-host ntfy if that
 matters, and protect the topic with auth. The optional token is stored in
 IndexedDB, included in encrypted sync, and present in JSON backups.
 
+### Calendar feed (iCal)
+
+Tasker can publish a public iCal snapshot to the sync relay so Google Calendar,
+Apple Calendar and other apps can subscribe to a URL:
+
+`https://<relay-host>/feed/<token>.ics`
+
+- **Settings → Calendar feed** (after connecting Sync) enables the feed, shows
+  the URL, and offers **Copy**, **Publish now** and **Rotate URL**. The feed
+  requires an active Sync connection because it reuses the relay URL and sync
+  key.
+- The browser rebuilds the `.ics` snapshot whenever tasks, projects or settings
+  change (debounced), on open/focus/reconnect, and hourly while open, then
+  uploads it with authenticated `PUT /v1/feed/:token`. The relay serves it
+  publicly with `GET /feed/:token.ics`; disabling or rotating deletes the old
+  snapshot (`DELETE /v1/feed/:token`).
+- Open dated tasks appear; completed tasks are hidden. All-day tasks use
+  `VALUE=DATE`, timed tasks use UTC converted from the Settings time zone, and
+  multi-day end dates become exclusive `DTEND`s. Recurring tasks expand 60 days
+  ahead (future occurrences only; the current open occurrence is always
+  included). No `VALARM` is emitted so ntfy remains the notification channel.
+- Because the app only writes the relay while open, edits made offline appear
+  after Tasker is opened again. Calendar apps also refresh subscribed URLs on
+  their own schedule, often with a delay of hours.
+- **Privacy:** the feed is stored and served in plaintext on the relay, and the
+  URL token is a bearer secret — anyone with the link can read task titles.
+  Treat it like a password, keep backups private, and rotate the URL if it
+  leaks. Tokens live in settings, sync through the encrypted relay, and are
+  included in JSON backups.
+
+The relay creates the `feeds` table automatically on startup; existing sync
+spaces need no migration.
+
 ---
 
 ## Architecture
@@ -233,6 +267,7 @@ tasker/
 │   ├── docs/UserManual.tsx    in-app Markdown manual renderer
 │   ├── domain/                types, date maths, recurrence, NL parser,
 │   │                          suggestions, progress/XP maths
+│   ├── feed/                  iCal builder (60-day recurrence horizon), publisher engine
 │   ├── notifications/         ntfy publisher, timezone-aware schedule, engine
 │   ├── pwa/serviceWorker.ts   production service-worker registration
 │   ├── state/                 React context store, hooks, navigation model
@@ -265,6 +300,10 @@ tasker/
   next two days of reminders in your chosen IANA time zone and publishes them to
   ntfy with deterministic sequence IDs. No task data is mirrored to Vercel, and
   editing or completing a task replaces or cancels the waiting message.
+- **Calendar feeds publish a snapshot, never sync data.** The browser builds the
+  `.ics` from local IndexedDB state and PUTs it to the relay under a random
+  bearer token; the relay serves that file publicly and deletes it on disable or
+  rotate. No changes are made to the encrypted sync schema.
 - **Animation never blocks state.** Completing a task fires the burst
   immediately and commits ~220ms later, so the reward feels instant while the row
   still gets to animate. The celebration layer is `position: fixed` and

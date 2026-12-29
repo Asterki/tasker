@@ -12,9 +12,12 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import {
   ENTITY_TYPES,
   db,
+  deleteFeed,
+  getFeed,
   pullChanges,
   purgeOldChanges,
   pushChanges,
+  putFeed,
   resolveUser,
   snapshot,
   type ChangeInput,
@@ -27,6 +30,8 @@ const PORT = Number(process.env.PORT ?? 8787);
 const RETENTION_DAYS = Number(process.env.SYNC_RETENTION_DAYS ?? 90);
 const BATCH_LIMIT = 200;
 const MAX_PAYLOAD = 300_000;
+const MAX_FEED = 1_000_000;
+const FEED_TOKEN = /^[A-Za-z0-9_-]{20,64}$/;
 const HLC_PATTERN = /^\d{15}-\d{6}-[A-Za-z0-9-]{6,64}$/;
 
 const allowedOrigins = [
@@ -50,7 +55,7 @@ app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
     res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type, X-Tasker-Passphrase, Mcp-Session-Id, MCP-Protocol-Version');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
     res.setHeader('Access-Control-Max-Age', '86400');
   }
 
@@ -102,6 +107,56 @@ function authenticate(req: Request, res: Response, next: NextFunction): void {
 
 app.get('/health', (_req, res) => {
   res.json({ ok: true, service: 'tasker-sync', mcp: MCP_ENABLED });
+});
+
+app.get('/feed/:file', (req, res) => {
+  const match = /^([A-Za-z0-9_-]{20,64})\.ics$/.exec(req.params.file);
+  const feed = match ? getFeed(match[1]) : null;
+  if (!feed) {
+    res.status(404).json({ error: 'not_found' });
+    return;
+  }
+  res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+  res.setHeader('Content-Disposition', 'inline; filename="tasker.ics"');
+  res.setHeader('Cache-Control', 'no-cache, max-age=0, must-revalidate');
+  res.setHeader('Last-Modified', new Date(feed.updated_at).toUTCString());
+  res.send(feed.ics);
+});
+
+app.put('/v1/feed/:token', authenticate, (req, res) => {
+  const user = (req as AuthedRequest).user;
+  const token = req.params.token;
+  const body = (req.body ?? {}) as { ics?: unknown };
+  if (!FEED_TOKEN.test(token)) {
+    res.status(400).json({ error: 'invalid_token' });
+    return;
+  }
+  if (
+    typeof body.ics !== 'string' ||
+    body.ics.length === 0 ||
+    body.ics.length > MAX_FEED ||
+    !body.ics.trim().startsWith('BEGIN:VCALENDAR') ||
+    !body.ics.trim().endsWith('END:VCALENDAR')
+  ) {
+    res.status(400).json({ error: 'invalid_feed' });
+    return;
+  }
+  const result = putFeed(user.key_hash, token, body.ics);
+  if (!result.ok) {
+    res.status(409).json({ error: 'token_in_use' });
+    return;
+  }
+  res.json({ ok: true, updatedAt: result.updatedAt });
+});
+
+app.delete('/v1/feed/:token', authenticate, (req, res) => {
+  const user = (req as AuthedRequest).user;
+  const token = req.params.token;
+  if (!FEED_TOKEN.test(token)) {
+    res.status(400).json({ error: 'invalid_token' });
+    return;
+  }
+  res.json({ ok: true, deleted: deleteFeed(user.key_hash, token) });
 });
 
 app.get('/v1/sync/head', authenticate, (req, res) => {

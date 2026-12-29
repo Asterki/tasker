@@ -75,6 +75,13 @@ const SCHEMA_SQL = `
 
   CREATE INDEX IF NOT EXISTS entities_snapshot
     ON entities (user_id, entity_type, entity_id);
+
+  CREATE TABLE IF NOT EXISTS feeds (
+    token      TEXT PRIMARY KEY,
+    user_id    TEXT NOT NULL,
+    ics        TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
 `;
 
 function inspectDatabase(handle: Database.Database, path: string): 'fresh' | 'identified' | 'legacy' {
@@ -401,4 +408,42 @@ export function purgeOldChanges(retentionDays: number): void {
       floor.run(row.maxSeq, row.user_id);
     }
   })();
+}
+
+/* ── Calendar feeds ───────────────────────────────────────────────────────── */
+
+export interface FeedRecord {
+  token: string;
+  user_id: string;
+  ics: string;
+  updated_at: number;
+}
+
+export function getFeed(token: string): FeedRecord | null {
+  const row = db.prepare('SELECT * FROM feeds WHERE token = ?').get(token) as FeedRecord | undefined;
+  return row ?? null;
+}
+
+export function putFeed(
+  userId: string,
+  token: string,
+  ics: string,
+): { ok: true; updatedAt: number } | { ok: false; conflict: true } {
+  const existing = db.prepare('SELECT user_id FROM feeds WHERE token = ?').get(token) as
+    | { user_id: string }
+    | undefined;
+  if (existing && existing.user_id !== userId) return { ok: false, conflict: true };
+
+  const updatedAt = Date.now();
+  db.prepare(
+    `INSERT INTO feeds (token, user_id, ics, updated_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(token) DO UPDATE SET ics = excluded.ics, updated_at = excluded.updated_at`,
+  ).run(token, userId, ics, updatedAt);
+  return { ok: true, updatedAt };
+}
+
+export function deleteFeed(userId: string, token: string): boolean {
+  const result = db.prepare('DELETE FROM feeds WHERE token = ? AND user_id = ?').run(token, userId);
+  return result.changes > 0;
 }

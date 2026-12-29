@@ -184,6 +184,13 @@ export interface NotificationSettings {
   allDayCount: number;
 }
 
+export interface CalendarFeedSettings {
+  /** Publish an iCal feed through the sync relay. */
+  enabled: boolean;
+  /** Random URL secret; kept when the feed is disabled so re-enabling reuses the URL. */
+  token: string;
+}
+
 export interface SavedView {
   id: string;
   name: string;
@@ -214,6 +221,8 @@ export interface Settings {
   backupReminderDays: number;
   /** ntfy reminder delivery. */
   notifications: NotificationSettings;
+  /** Public iCal subscription feed hosted by the sync relay. */
+  calendarFeed: CalendarFeedSettings;
 }
 
 export const DEFAULT_NOTIFICATIONS: NotificationSettings = {
@@ -222,6 +231,11 @@ export const DEFAULT_NOTIFICATIONS: NotificationSettings = {
   topic: '',
   token: '',
   allDayCount: 1,
+};
+
+export const DEFAULT_CALENDAR_FEED: CalendarFeedSettings = {
+  enabled: false,
+  token: '',
 };
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -249,6 +263,7 @@ export const DEFAULT_SETTINGS: Settings = {
   savedViews: [],
   backupReminderDays: 14,
   notifications: { ...DEFAULT_NOTIFICATIONS },
+  calendarFeed: { ...DEFAULT_CALENDAR_FEED },
 };
 
 /** Shape of a full JSON backup produced by "Export". */
