@@ -220,7 +220,7 @@ function AppShell() {
     setSelection((prev) =>
       prev.view === 'tasks' && (target !== 'quickadd' || prev.scope !== 'completed')
         ? prev
-        : { ...prev, view: 'tasks', scope: 'scheduled', projectId: null, categoryId: null, place: null },
+        : { ...prev, view: 'tasks', scope: INITIAL_SELECTION.scope, projectId: null, categoryId: null, place: null },
     );
     setFocusTarget(target);
   }, []);
@@ -257,7 +257,7 @@ function AppShell() {
 
   const isMoreTabActive =
     !(selection.view === 'calendar') &&
-    !(selection.view === 'tasks' && (selection.scope === 'scheduled' || selection.scope === 'inbox'));
+    !(selection.view === 'tasks' && (selection.scope === INITIAL_SELECTION.scope || selection.scope === 'inbox'));
 
   function selectMobileTab(tab: MobileTab) {
     if (tab === 'more') {
@@ -427,7 +427,7 @@ function AppShell() {
                 onOpenTask={onOpenTask}
                 focusTarget={focusTarget}
                 onFocusHandled={() => setFocusTarget(null)}
-                autoFocusQuickAdd={!isMobile && selection.scope === 'scheduled'}
+                autoFocusQuickAdd={!isMobile && selection.scope === INITIAL_SELECTION.scope}
               />
             )}
             {selection.view === 'calendar' && <CalendarView />}
@@ -458,7 +458,7 @@ function AppShell() {
               {MOBILE_TABS.map(({ key, label, icon: Icon }) => {
                 const active =
                   key === 'tasks'
-                    ? selection.view === 'tasks' && selection.scope === 'scheduled'
+                    ? selection.view === 'tasks' && selection.scope === INITIAL_SELECTION.scope
                     : key === 'inbox'
                       ? selection.view === 'tasks' && selection.scope === 'inbox'
                       : key === 'calendar'

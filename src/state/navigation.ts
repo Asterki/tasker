@@ -22,12 +22,12 @@ export interface NavSelection {
 }
 
 /**
- * The landing view: every task that has a date, grouped by the day it sits on.
- * Undated work stays in the Inbox or inside its project.
+ * The landing view: every open task grouped by day, with undated work first so
+ * it stays visible until it gets a date.
  */
 export const INITIAL_SELECTION: NavSelection = {
   view: 'tasks',
-  scope: 'scheduled',
+  scope: 'all',
   projectId: null,
   categoryId: null,
   place: null,

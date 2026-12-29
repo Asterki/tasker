@@ -84,11 +84,12 @@ it.
 
 ## 3. Views
 
-### Scheduled (the landing view)
+### All tasks (the landing view)
 
-Every task that has a date, grouped by the day it sits on and sorted
-chronologically. Overdue days sort to the top, then today, tomorrow, and out into
-the future. Undated work stays in the Inbox or inside its project.
+Every open task grouped by the day it sits on, with undated tasks in a **No
+date** group at the top so they stay visible until they get a date. Dated tasks
+follow chronologically: overdue days, then today, tomorrow, and out into the
+future. The **Scheduled** smart list shows dated tasks only.
 
 The quick-add field is focused automatically on desktop, so you can open Tasker
 and start typing immediately.
@@ -246,7 +247,7 @@ skipped and only the XP label and toasts remain.
 | `n` | Focus the quick-add field |
 | `/` | Focus the filter / search field |
 | `⌘/Ctrl + K` | Open the command palette (jump to views, projects, tasks and actions) |
-| `1` | Scheduled view |
+| `1` | All tasks view |
 | `2` | Calendar view |
 | `3` | Roadmap view |
 | `4` | Settings |

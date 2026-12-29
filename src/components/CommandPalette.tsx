@@ -45,7 +45,7 @@ export function CommandPalette({
     const items: PaletteItem[] = [
       { id: 'nav-today', label: 'Today', meta: 'Go to', action: go({ ...INITIAL_SELECTION, scope: 'today' }) },
       { id: 'nav-inbox', label: 'Inbox', meta: 'Go to', action: go({ ...INITIAL_SELECTION, scope: 'inbox' }) },
-      { id: 'nav-scheduled', label: 'Scheduled tasks', meta: 'Go to', action: go({ ...INITIAL_SELECTION }) },
+      { id: 'nav-scheduled', label: 'Scheduled tasks', meta: 'Go to', action: go({ ...INITIAL_SELECTION, scope: 'scheduled' }) },
       { id: 'nav-all', label: 'All tasks', meta: 'Go to', action: go({ ...INITIAL_SELECTION, scope: 'all' }) },
       { id: 'nav-completed', label: 'Completed', meta: 'Go to', action: go({ ...INITIAL_SELECTION, scope: 'completed' }) },
       { id: 'nav-calendar', label: 'Calendar', meta: 'Go to', action: go({ ...INITIAL_SELECTION, view: 'calendar' }) },

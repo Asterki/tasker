@@ -1,8 +1,8 @@
 /**
  * Tasks view — a sortable, filterable, nestable list with debounced live search.
  *
- * The landing scope (`scheduled`) shows every dated task grouped by the day it
- * sits on, so the app opens with the whole plan rather than just today.
+ * Tasks grouped by day put undated work first so it stays visible until it
+ * gets a date.
  */
 
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -50,8 +50,8 @@ function byDate(a: Task, b: Task): number {
     if (!b.time) return 1;
     return a.time < b.time ? -1 : 1;
   }
-  if (!a.date) return 1;
-  if (!b.date) return -1;
+  if (!a.date) return -1;
+  if (!b.date) return 1;
   return a.date < b.date ? -1 : 1;
 }
 
@@ -608,7 +608,7 @@ function groupTasks(
   for (const task of tasks) {
     switch (groupBy) {
       case 'day': {
-        if (!task.date) push('zz-nodate', 'No date', 'zz-nodate', task);
+        if (!task.date) push('nodate', 'No date', '', task);
         else {
           const relative = relativeDayLabel(task.date);
           const label = relative === task.date ? formatDate(task.date) : relative;
